@@ -100,6 +100,23 @@ from .steam import STEAM_APP_IDS, find_game_dir, find_proton_prefix
 ProgressCallback = Callable[[str, float, str], None]
 
 
+# Files inside the collection that must never be deleted by remove.
+_PROTECTED_NAMES = frozenset({
+    ".nexus-state.json",
+    ".nexus-state.lock",
+    ".nexus-journal.jsonl",
+})
+_PROTECTED_PREFIXES = (".nexus-backups/", ".nexus-fomod/")
+
+
+def _is_protected_path(rel: str) -> bool:
+    """True for paths the tool owns and must not delete."""
+    lower = rel.replace("\\", "/").lower()
+    if lower in _PROTECTED_NAMES:
+        return True
+    return any(lower.startswith(p) for p in _PROTECTED_PREFIXES)
+
+
 def _sanitize_dirname(name: str) -> str:
     """Turn a collection name into a safe directory name."""
     name = re.sub(r'[<>:"/\\|?*]', "", name)
@@ -2318,6 +2335,9 @@ class ModManagerService:
                 if ms.contributed_files:
                     for rel in ms.contributed_files:
                         if not _is_safe_relative(rel):
+                            refused.append(rel)
+                            continue
+                        if _is_protected_path(rel):
                             refused.append(rel)
                             continue
                         payload[mods_dir / rel] = rel

@@ -463,9 +463,16 @@ class CollectionState:
         self.game_domain = game_domain
 
     def add_mod(self, mod_info: dict[str, Any]) -> None:
-        """Add or update a mod file in the state (keyed by file_id)."""
+        """Add or update a mod file in the state (keyed by file_id).
+
+        When updating an existing entry, per-mod local state is preserved:
+        enabled, fomod_picks, fomod_config, contributed_files, and
+        position. Re-registering a mod (as sync does for up-to-date mods)
+        must not turn disabled mods back on or wipe recorded choices.
+        """
         file_id = mod_info["file_id"]
-        self.mods[file_id] = ModState(
+        existing = self.mods.get(file_id)
+        new = ModState(
             file_id=file_id,
             mod_id=mod_info["mod_id"],
             name=mod_info["mod_name"],
@@ -478,6 +485,13 @@ class CollectionState:
             phase=mod_info.get("phase", 0),
             requirements=mod_info.get("requirements"),
         )
+        if existing is not None:
+            new.enabled = existing.enabled
+            new.fomod_picks = list(existing.fomod_picks)
+            new.fomod_config = dict(existing.fomod_config) if existing.fomod_config else None
+            new.contributed_files = list(existing.contributed_files)
+            new.position = existing.position
+        self.mods[file_id] = new
 
     def get_pending_mods(self) -> list[ModState]:
         """Return mods that are not installed yet and still need work.
