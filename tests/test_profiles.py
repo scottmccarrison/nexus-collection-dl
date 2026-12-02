@@ -529,3 +529,104 @@ def test_shell_create_requires_game(tmp_path, monkeypatch):
 
     from nexus_collection_dl.profiles import list_profiles
     assert list_profiles() == [], "should not have created a profile"
+
+
+# ---------------------------------------------------------------------------
+# Banner removal, game IDs, auto-populate game_dir
+# ---------------------------------------------------------------------------
+
+
+def test_no_version_banner_on_every_command(tmp_path, monkeypatch):
+    """The version banner should not appear on every command output."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from click.testing import CliRunner
+
+    from nexus_collection_dl import cli as cli_module
+
+    r = CliRunner().invoke(cli_module.main, ["profiles", "list"])
+    assert r.exit_code == 0
+    assert "nexus-dl v" not in r.output, f"banner leaked: {r.output}"
+
+
+def test_game_id_resolves_from_config(tmp_path, monkeypatch):
+    """--game accepts a numeric game ID from the config."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from click.testing import CliRunner
+
+    from nexus_collection_dl.config import UserConfig
+
+    cfg = UserConfig()
+    cfg.games = [
+        {"domain": "skyrimspecialedition", "game_dir": "/games/skyrim", "prefix": ""},
+        {"domain": "fallout4", "game_dir": "/games/fo4", "prefix": ""},
+    ]
+    cfg.save()
+
+    from nexus_collection_dl import cli as cli_module
+
+    r = CliRunner().invoke(
+        cli_module.main,
+        ["profiles", "create", "p1", "--game", "1"],
+    )
+    assert r.exit_code == 0, r.output
+
+    from nexus_collection_dl.profiles import get_profile
+    p = get_profile("p1")
+    assert p["game"] == "skyrimspecialedition", p
+    assert p["game_dir"] == "/games/skyrim", p
+
+
+def test_game_domain_resolves_from_config(tmp_path, monkeypatch):
+    """--game accepts a domain string and auto-populates game_dir."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from click.testing import CliRunner
+
+    from nexus_collection_dl.config import UserConfig
+
+    cfg = UserConfig()
+    cfg.games = [
+        {"domain": "skyrimspecialedition", "game_dir": "/games/skyrim", "prefix": ""},
+    ]
+    cfg.save()
+
+    from nexus_collection_dl import cli as cli_module
+
+    r = CliRunner().invoke(
+        cli_module.main,
+        ["profiles", "create", "p1", "--game", "skyrimspecialedition"],
+    )
+    assert r.exit_code == 0, r.output
+
+    from nexus_collection_dl.profiles import get_profile
+    p = get_profile("p1")
+    assert p["game"] == "skyrimspecialedition", p
+    assert p["game_dir"] == "/games/skyrim", p
+
+
+def test_game_ref_unknown_errors(tmp_path, monkeypatch):
+    """--game with an unknown numeric ID errors; unknown domain is accepted."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from click.testing import CliRunner
+
+    from nexus_collection_dl.config import UserConfig
+
+    cfg = UserConfig()
+    cfg.games = [
+        {"domain": "skyrimspecialedition", "game_dir": "/games/skyrim", "prefix": ""},
+    ]
+    cfg.save()
+
+    from nexus_collection_dl import cli as cli_module
+
+    r = CliRunner().invoke(
+        cli_module.main,
+        ["profiles", "create", "p1", "--game", "99"],
+    )
+    assert r.exit_code != 0, f"should fail for unknown game ID: {r.output}"
+
+    # Unknown domain is accepted as-is (no game_dir to auto-populate).
+    r = CliRunner().invoke(
+        cli_module.main,
+        ["profiles", "create", "p2", "--game", "nonexistent"],
+    )
+    assert r.exit_code == 0, f"should accept unknown domain: {r.output}"

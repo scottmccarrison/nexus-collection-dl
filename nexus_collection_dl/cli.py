@@ -126,8 +126,6 @@ def main(
         update_msg = check_for_update()
         if update_msg:
             console.print(f"[yellow]{update_msg}[/yellow]")
-        else:
-            console.print(f"[dim]nexus-dl v{__version__}[/dim]")
 
     # Key resolution precedence lives in keystore.resolve_api_key:
     # explicit flag > NEXUS_API_KEY env > stored key. The option's
@@ -2639,17 +2637,23 @@ def profiles_list(ctx: click.Context, json_flag: bool) -> None:
 
 @profiles_group.command(name="create")
 @click.argument("name")
-@click.option("--game", required=True, help="Game domain for this profile.")
-@click.option("--game-dir", type=click.Path(path_type=Path), default=None, help="Game directory.")
+@click.option("--game", required=True, help="Game domain or ID for this profile.")
+@click.option("--game-dir", type=click.Path(path_type=Path), default=None, help="Game directory override.")
 @click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
 @click.pass_context
 def profiles_create(ctx: click.Context, name: str, game: str, game_dir: Path | None, json_flag: bool) -> None:
-    """Create an empty profile. Requires --game."""
+    """Create an empty profile. Requires --game (domain or ID from config)."""
     if json_flag:
         ctx.obj["json_mode"] = True
-    from .profiles import ProfileError, create_profile
+    from .config import UserConfig
+    from .profiles import ProfileError, create_profile, resolve_game_ref
     try:
-        pid = create_profile(name, game=game, game_dir=str(game_dir) if game_dir else "")
+        cfg = UserConfig.load()
+        resolved = resolve_game_ref(game, cfg.games)
+        resolved_game_dir = str(game_dir) if game_dir else resolved.get("game_dir", "")
+        pid = create_profile(
+            name, game=resolved["domain"], game_dir=resolved_game_dir
+        )
     except ProfileError as e:
         _fail(ctx, e)
     if _emit_result(ctx, {"id": pid, "name": name}):

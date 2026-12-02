@@ -1819,10 +1819,14 @@ class _ShellSession:
                 if len(a) < 2:
                     self.console.print(
                         "Usage: /profile create <name> <game>\n"
-                        "  game is a Nexus game domain, e.g. skyrimspecialedition"
+                        "  game is a Nexus game domain or ID, e.g. skyrimspecialedition"
                     )
                     return
-                pid = create_profile(a[0], game=a[1])
+                from .config import UserConfig
+                from .profiles import resolve_game_ref
+                cfg = UserConfig.load()
+                resolved = resolve_game_ref(a[1], cfg.games)
+                pid = create_profile(a[0], game=resolved["domain"], game_dir=resolved.get("game_dir", ""))
                 self.console.print(f"[green]Profile {pid} created:[/green] {escape(a[0])}")
             elif action == "add":
                 a = args.split(None, 1)
