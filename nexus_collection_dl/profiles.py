@@ -138,6 +138,27 @@ def resolve_profile(value: int | str) -> int:
     raise ProfileError(f"No profile matched {value!r}.")
 
 
+def resolve_game_ref(value: int | str, games: list[dict]) -> dict:
+    """Resolve a game ID or domain to its config entry.
+
+    Accepts a bare number (game ID) or a domain string. Returns the
+    matching game dict from the config's games list. A domain that is
+    not in the config is accepted as-is (with empty game_dir); an
+    unknown numeric ID errors.
+    """
+    if isinstance(value, int) or str(value).isdigit():
+        gid = int(value)
+        for g in games:
+            if g.get("id") == gid:
+                return g
+        raise ProfileError(f"No game with id {gid}.")
+    for g in games:
+        if g.get("domain") == value:
+            return g
+    # Domain not in config: accept it as-is. No game_dir to auto-populate.
+    return {"domain": str(value), "game_dir": "", "prefix": ""}
+
+
 def create_profile(name: str, game: str = "", game_dir: str = "") -> int:
     """Create an empty profile. Returns its ID."""
     profiles, next_id = _load_profiles()

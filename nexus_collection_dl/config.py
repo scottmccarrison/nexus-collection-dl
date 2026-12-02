@@ -43,6 +43,23 @@ class ConfigError(Exception):
     """Raised when the user-level config cannot be read or written."""
 
 
+def _ensure_game_ids(games: list[dict]) -> list[dict]:
+    """Assign stable numeric IDs to games that lack one.
+
+    Existing configs have no id field. On load we stamp sequential
+    ids so every game can be referenced as a bare number or by domain.
+    """
+    next_id = 1
+    for g in games:
+        if "id" in g and isinstance(g["id"], int):
+            next_id = max(next_id, g["id"] + 1)
+    for g in games:
+        if "id" not in g or not isinstance(g.get("id"), int):
+            g["id"] = next_id
+            next_id += 1
+    return games
+
+
 @dataclass
 class UserConfig:
     """User-level settings. See the module docstring for the contracts."""
@@ -90,7 +107,7 @@ class UserConfig:
         defaults = data.get("defaults") or {}
         return cls(
             collections_root=str(data.get("collections_root") or ""),
-            games=list(games) if isinstance(games, list) else [],
+            games=_ensure_game_ids(list(games) if isinstance(games, list) else []),
             defaults=dict(defaults) if isinstance(defaults, dict) else {},
         )
 

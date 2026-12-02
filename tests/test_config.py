@@ -66,7 +66,9 @@ def test_save_and_load_round_trips(tmp_path, monkeypatch):
 
     loaded = UserConfig.load()
     assert loaded.collections_root == str(tmp_path / "mods")
-    assert loaded.games == [{"domain": "skyrimspecialedition", "game_dir": "/games/skyrim"}]
+    assert loaded.games == [
+        {"domain": "skyrimspecialedition", "game_dir": "/games/skyrim", "id": 1}
+    ]
     assert loaded.is_configured() is True
 
 

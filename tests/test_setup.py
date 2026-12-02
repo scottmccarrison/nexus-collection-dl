@@ -136,7 +136,7 @@ def test_setup_non_interactive_records_games(tmp_path, monkeypatch):
     assert r.exit_code == 0, r.output
     cfg = UserConfig.load()
     assert cfg.games == [
-        {"domain": "skyrimspecialedition", "game_dir": str(tmp_path / "skyrim")}
+        {"domain": "skyrimspecialedition", "game_dir": str(tmp_path / "skyrim"), "id": 1}
     ]
 
 
