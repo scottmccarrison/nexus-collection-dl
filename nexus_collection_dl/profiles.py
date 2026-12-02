@@ -31,6 +31,21 @@ class ProfileError(Exception):
     """Raised for profile operations that cannot proceed."""
 
 
+def _summarize_error(msg: str, max_first_line: int = 200) -> str:
+    """Keep the first line of a long error and note how many lines were dropped.
+
+    Undeploy failures can list hundreds of per-file reasons. The first
+    line already carries the summary (counts, operation); the rest is
+    detail the user can get by re-running the operation.
+    """
+    if "\n" not in msg:
+        return msg
+    lines = msg.splitlines()
+    first = lines[0][:max_first_line]
+    dropped = len(lines) - 1
+    return f"{first} ({dropped} more lines; run the operation again to see all)"
+
+
 def detect_ref(value: str | int) -> tuple[str, Any]:
     """Figure out what kind of mod-or-collection reference this is.
 
@@ -142,36 +157,44 @@ def create_profile(name: str, game: str = "", game_dir: str = "") -> int:
     return next_id
 
 
-def add_to_profile(profile: int | str, kind: str, value: Any) -> None:
-    """Add a collection or mod to a profile. Duplicates are ignored."""
+def add_to_profile(profile: int | str, kind: str, value: Any) -> str:
+    """Add a collection or mod to a profile. Returns 'added' or 'already_present'."""
+    pid = str(resolve_profile(profile))
+    profiles, next_id = _load_profiles()
+    p = profiles[pid]
+    if kind == "collection":
+        if value in p["collections"]:
+            return "already_present"
+        p["collections"].append(value)
+    elif kind == "mod":
+        vid = int(value)
+        if vid in p["mods"]:
+            return "already_present"
+        p["mods"].append(vid)
+    else:
+        raise ProfileError(f"Unknown kind {kind!r}. Expected 'collection' or 'mod'.")
+    _save_profiles(profiles, next_id)
+    return "added"
+
+
+def remove_from_profile(profile: int | str, kind: str, value: Any) -> str:
+    """Remove a collection or mod from a profile. Returns 'removed' or 'not_present'."""
     pid = str(resolve_profile(profile))
     profiles, next_id = _load_profiles()
     p = profiles[pid]
     if kind == "collection":
         if value not in p["collections"]:
-            p["collections"].append(value)
-    elif kind == "mod":
-        vid = int(value)
-        if vid not in p["mods"]:
-            p["mods"].append(vid)
-    else:
-        raise ProfileError(f"Unknown kind {kind!r}. Expected 'collection' or 'mod'.")
-    _save_profiles(profiles, next_id)
-
-
-def remove_from_profile(profile: int | str, kind: str, value: Any) -> None:
-    """Remove a collection or mod from a profile."""
-    pid = str(resolve_profile(profile))
-    profiles, next_id = _load_profiles()
-    p = profiles[pid]
-    if kind == "collection":
+            return "not_present"
         p["collections"] = [c for c in p["collections"] if c != value]
     elif kind == "mod":
         vid = int(value)
+        if vid not in p["mods"]:
+            return "not_present"
         p["mods"] = [m for m in p["mods"] if m != vid]
     else:
         raise ProfileError(f"Unknown kind {kind!r}. Expected 'collection' or 'mod'.")
     _save_profiles(profiles, next_id)
+    return "removed"
 
 
 def duplicate_profile(profile: int | str, new_name: str) -> int:
@@ -260,7 +283,7 @@ def use_profile(
         except Exception as e:
             from .errmsg import exception_reason
             undeployed += getattr(e, "removed", 0)
-            errors.append(f"undeploy {s.name}: {exception_reason(e)}")
+            errors.append(f"undeploy {s.name}: {_summarize_error(exception_reason(e))}")
 
     # 2. Deploy each collection in the profile
     for coll_name in prof.get("collections", []):
@@ -275,7 +298,7 @@ def use_profile(
                 errors.append(f"{coll_name}: {msg}")
         except Exception as e:
             from .errmsg import exception_reason
-            errors.append(f"deploy {coll_name}: {exception_reason(e)}")
+            errors.append(f"deploy {coll_name}: {_summarize_error(exception_reason(e))}")
 
     # 3. Individual mods (from any collection)
     for mod_id in prof.get("mods", []):

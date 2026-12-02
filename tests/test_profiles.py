@@ -377,3 +377,96 @@ def test_cli_profiles_json(tmp_path, monkeypatch):
     data = json.loads(r.output)
     assert data["ok"] is True
     assert len(data["result"]["profiles"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# UX fixes: error summarization, false success, --json on subcommands
+# ---------------------------------------------------------------------------
+
+
+def test_use_profile_summarizes_long_undeploy_errors(tmp_path, monkeypatch):
+    """use_profile errors must not dump hundreds of identical file lines."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from nexus_collection_dl.profiles import _summarize_error
+
+    # A realistic UndeployError message: one summary line + hundreds of file lines.
+    long_msg = "\n".join(
+        ["Undeploy incomplete: removed 0 file(s).", "Failed (663):"]
+        + [f"  - /fake/file_{i}.esp: the backup of the original file is missing"
+           for i in range(663)]
+        + ["State was kept for the remaining entries."]
+    )
+    summary = _summarize_error(long_msg)
+    assert len(summary) < 500, f"not summarized: {len(summary)} chars"
+    assert summary.startswith("Undeploy incomplete: removed 0 file(s).")
+    assert "more lines" in summary
+
+    # Short messages pass through unchanged.
+    assert _summarize_error("simple error") == "simple error"
+
+
+def test_add_duplicate_collection_says_already_present(tmp_path, monkeypatch):
+    """Adding something already in the profile must not say 'Added'."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from click.testing import CliRunner
+
+    from nexus_collection_dl import cli as cli_module
+
+    CliRunner().invoke(cli_module.main, ["profiles", "create", "t"])
+    CliRunner().invoke(cli_module.main, ["profiles", "add", "1", "My Collection"])
+    r = CliRunner().invoke(cli_module.main, ["profiles", "add", "1", "My Collection"])
+    assert r.exit_code == 0
+    assert "already" in r.output.lower(), r.output
+    assert "added" not in r.output.lower().replace("already", ""), (
+        f"should not say 'added' for duplicate: {r.output}"
+    )
+
+
+def test_remove_absent_mod_says_not_present(tmp_path, monkeypatch):
+    """Removing something not in the profile must not say 'Removed'."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from click.testing import CliRunner
+
+    from nexus_collection_dl import cli as cli_module
+
+    CliRunner().invoke(cli_module.main, ["profiles", "create", "t"])
+    r = CliRunner().invoke(cli_module.main, ["profiles", "remove", "1", "99999"])
+    assert r.exit_code == 0
+    assert "not in" in r.output.lower() or "no change" in r.output.lower(), r.output
+    assert "removed" not in r.output.lower().replace("not in", "").replace("no change", ""), (
+        f"should not say 'removed' for absent item: {r.output}"
+    )
+
+
+def test_profiles_list_json_subcommand_flag(tmp_path, monkeypatch):
+    """profiles list --json should work (not just global --json)."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from click.testing import CliRunner
+
+    from nexus_collection_dl import cli as cli_module
+
+    CliRunner().invoke(cli_module.main, ["profiles", "create", "j"])
+    r = CliRunner().invoke(cli_module.main, ["profiles", "list", "--json"])
+    assert r.exit_code == 0, r.output
+    # The version banner may appear before the JSON in test captures;
+    # strip it so the test validates the JSON payload.
+    output = r.output
+    if output.startswith("nexus-dl"):
+        output = output[output.index("\n") + 1:]
+    data = json.loads(output)
+    assert data["ok"] is True
+    assert len(data["result"]["profiles"]) == 1
+
+
+def test_create_without_game_warns(tmp_path, monkeypatch):
+    """Creating a profile without --game should warn about deploy needing it."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from click.testing import CliRunner
+
+    from nexus_collection_dl import cli as cli_module
+
+    r = CliRunner().invoke(cli_module.main, ["profiles", "create", "testprofile"])
+    assert r.exit_code == 0
+    assert "warning" in r.output.lower(), (
+        f"should warn when no --game: {r.output}"
+    )
