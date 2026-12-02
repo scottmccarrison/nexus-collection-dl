@@ -35,6 +35,8 @@ Or just run `nexus-dl` after setup to open the interactive shell.
 | Remove a mod completely | `nexus-dl remove --mod-id 12345 <dir>` |
 | Reclaim disk space | `nexus-dl gc <dir> --apply` |
 | See what I have | `nexus-dl mods <dir>` |
+| Create a mod set (profile) | `nexus-dl profiles create <name> --game <domain>` |
+| Switch between mod sets | `nexus-dl profiles use <id>` |
 | Check for a newer version | `nexus-dl update` or `/update` in the shell |
 | Make "Mod manager download" clicks work | `nexus-dl handler install` |
 
@@ -153,6 +155,7 @@ Config, handler mappings, and collection state survive both. Features from a new
 | `handler` | Manage nxm:// click handling |
 | `update <dir>` | Check for updated mods |
 | `track-sync` | Manage Nexus tracked-mod sync |
+| `profiles` | Switch between mod sets (profiles) |
 | `health` | Run installation health checks |
 | `shell` | Open the interactive shell |
 | `nxm <url>` | Handle an nxm:// link (called by the browser) |

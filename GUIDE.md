@@ -366,6 +366,32 @@ nexus-dl undeploy ~/mods/bg3
 
 This removes every deployed symlink/copy, restores the backed-up originals (including your original `plugins.txt` and INI files), and cleans up the empty folders it created. If a path can't be removed safely (it was edited outside the tool, or its backup is missing), undeploy reports that path, keeps it tracked, and exits with an error so you know it's unfinished. Resolve the reported file and run undeploy again to complete the restore.
 
+## Switching between mod sets (profiles)
+
+A profile is a named set of collections and mods for one game. Create as many as you want, then switch between them. Switching undeploys whatever was previously deployed and deploys the new set.
+
+```bash
+# Create a profile (empty to start)
+nexus-dl profiles create vanilla-plus --game skyrimspecialedition
+
+# Add a collection or mod to it
+nexus-dl profiles add 1 "HS Player Homes"
+nexus-dl profiles add 1 12345
+
+# See what you have
+nexus-dl profiles list
+
+# Deploy it (uses the game directory from setup)
+nexus-dl profiles use 1
+
+# Switch to a different set
+nexus-dl profiles use 2
+```
+
+`--game` takes a game domain (`skyrimspecialedition`) or a numeric ID. The game directory is pulled from your setup config automatically. Use `--game-dir` on `profiles create` to override it.
+
+The shell has the same commands: `/profile create <name> <game>`, `/profile add <id> <collection-or-mod>`, `/profile use <id>`, and so on.
+
 ## Downloading with "Mod manager download" links
 
 On each mod page, Nexus Mods shows a **Mod manager download** button next to every file. It produces an `nxm://` link, which is normally opened by a mod manager like Vortex. nexus-dl can handle these links itself.
