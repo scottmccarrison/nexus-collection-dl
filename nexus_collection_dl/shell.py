@@ -238,7 +238,7 @@ _COMMAND_HELP = (
     _CommandHelp(
         "/profile", "switch between mod sets (profiles)", (
             "/profile",
-            "/profile create my-profile",
+            "/profile create my-profile skyrimspecialedition",
             "/profile add 1 \"HS Player Homes\"",
             "/profile add 1 12345",
             "/profile use 1",
@@ -1790,7 +1790,7 @@ class _ShellSession:
         """Profile switching: named sets of collections and mods.
 
         /profile                              list profiles
-        /profile create <name>                create an empty profile
+        /profile create <name> <game>          create an empty profile
         /profile add <id> <collection-or-mod>  add a collection or mod
         /profile remove <id> <collection-or-mod>  remove one
         /profile use <id>                     deploy this profile
@@ -1815,11 +1815,15 @@ class _ShellSession:
         args = parts[1] if len(parts) > 1 else ""
         try:
             if action == "create":
-                if not args:
-                    self.console.print("Usage: /profile create <name>")
+                a = args.split(None, 1)
+                if len(a) < 2:
+                    self.console.print(
+                        "Usage: /profile create <name> <game>\n"
+                        "  game is a Nexus game domain, e.g. skyrimspecialedition"
+                    )
                     return
-                pid = create_profile(args, game="")
-                self.console.print(f"[green]Profile {pid} created:[/green] {escape(args)}")
+                pid = create_profile(a[0], game=a[1])
+                self.console.print(f"[green]Profile {pid} created:[/green] {escape(a[0])}")
             elif action == "add":
                 a = args.split(None, 1)
                 if len(a) < 2:
@@ -1827,8 +1831,13 @@ class _ShellSession:
                     return
                 pid = resolve_profile(a[0])
                 kind, ref = detect_ref(a[1])
-                add_to_profile(pid, kind, ref)
-                self.console.print(f"[green]Added {kind} {escape(str(ref))} to profile {pid}.[/green]")
+                status = add_to_profile(pid, kind, ref)
+                if status == "already_present":
+                    self.console.print(
+                        f"[yellow]{kind} {escape(str(ref))} is already in profile {pid}.[/yellow]"
+                    )
+                else:
+                    self.console.print(f"[green]Added {kind} {escape(str(ref))} to profile {pid}.[/green]")
             elif action == "remove":
                 a = args.split(None, 1)
                 if len(a) < 2:
@@ -1836,8 +1845,13 @@ class _ShellSession:
                     return
                 pid = resolve_profile(a[0])
                 kind, ref = detect_ref(a[1])
-                remove_from_profile(pid, kind, ref)
-                self.console.print(f"[green]Removed {kind} {escape(str(ref))} from profile {pid}.[/green]")
+                status = remove_from_profile(pid, kind, ref)
+                if status == "not_present":
+                    self.console.print(
+                        f"[yellow]{kind} {escape(str(ref))} is not in profile {pid}.[/yellow]"
+                    )
+                else:
+                    self.console.print(f"[green]Removed {kind} {escape(str(ref))} from profile {pid}.[/green]")
             elif action == "use":
                 pid = resolve_profile(args)
                 self._profile_use(pid)
@@ -1864,7 +1878,7 @@ class _ShellSession:
         from .profiles import list_profiles
         profiles = list_profiles()
         if not profiles:
-            self.console.print("No profiles. Create one with /profile create <name>")
+            self.console.print("No profiles. Create one with /profile create <name> <game>")
             return
         table = Table(title="Profiles")
         table.add_column("ID", style="cyan")
