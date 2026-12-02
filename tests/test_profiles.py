@@ -214,6 +214,92 @@ def test_use_profile_deploys_collections(tmp_path, monkeypatch):
     assert (game / "Data" / "m.esp").exists()
 
 
+def test_use_profile_undeploys_previous_set(tmp_path, monkeypatch):
+    """Switching profiles undeploys what the previous profile deployed."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from nexus_collection_dl.profiles import (
+        add_to_profile,
+        create_profile,
+        use_profile,
+    )
+
+    root = tmp_path / "collections"
+    root.mkdir()
+    coll = root / "My Collection"
+    coll.mkdir()
+    (coll / "Data").mkdir()
+    (coll / "Data" / "m.esp").write_text("x")
+    (coll / ".nexus-state.json").write_text(json.dumps({
+        "collection_url": "u", "collection_name": "My Collection",
+        "collection_revision": 1, "game_domain": "skyrimspecialedition",
+        "mods": {"1": {"mod_id": 1, "name": "M", "file_id": 1,
+                        "filename": "m.zip", "version": "1", "phase": 0,
+                        "enabled": True, "optional": False,
+                        "contributed_files": ["Data/m.esp"], "requirements": []}},
+        "tombstones": {},
+    }))
+
+    game = tmp_path / "game"
+    game.mkdir()
+    (game / "pfx" / "drive_c" / "users" / "steamuser").mkdir(parents=True)
+
+    # Deploy the collection via profile 1.
+    p1 = create_profile("with-mod", game="skyrimspecialedition", game_dir=str(game))
+    add_to_profile(p1, "collection", "My Collection")
+    r1 = use_profile(p1, collections_root=root, game_dir=game)
+    assert r1["deployed"] > 0, r1
+    assert (game / "Data" / "m.esp").exists()
+
+    # Switch to an empty profile: the old set must be undeployed.
+    p2 = create_profile("empty", game="skyrimspecialedition", game_dir=str(game))
+    r2 = use_profile(p2, collections_root=root, game_dir=game)
+    assert r2["undeployed"] > 0, r2
+    assert not (game / "Data" / "m.esp").exists()
+
+
+def test_use_profile_undeploys_collection_named_differently_from_dir(
+    tmp_path, monkeypatch
+):
+    """Undeploy finds the collection even when its state name != dir name."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from nexus_collection_dl.profiles import (
+        add_to_profile,
+        create_profile,
+        use_profile,
+    )
+
+    root = tmp_path / "collections"
+    root.mkdir()
+    # Directory name is "hs-player-homes" but the state says "HS Player Homes".
+    coll = root / "hs-player-homes"
+    coll.mkdir()
+    (coll / "Data").mkdir()
+    (coll / "Data" / "m.esp").write_text("x")
+    (coll / ".nexus-state.json").write_text(json.dumps({
+        "collection_url": "u", "collection_name": "HS Player Homes",
+        "collection_revision": 1, "game_domain": "skyrimspecialedition",
+        "mods": {"1": {"mod_id": 1, "name": "M", "file_id": 1,
+                        "filename": "m.zip", "version": "1", "phase": 0,
+                        "enabled": True, "optional": False,
+                        "contributed_files": ["Data/m.esp"], "requirements": []}},
+        "tombstones": {},
+    }))
+
+    game = tmp_path / "game"
+    game.mkdir()
+    (game / "pfx" / "drive_c" / "users" / "steamuser").mkdir(parents=True)
+
+    p1 = create_profile("with-mod", game="skyrimspecialedition", game_dir=str(game))
+    add_to_profile(p1, "collection", "hs-player-homes")
+    r1 = use_profile(p1, collections_root=root, game_dir=game)
+    assert r1["deployed"] > 0, r1
+
+    p2 = create_profile("empty", game="skyrimspecialedition", game_dir=str(game))
+    r2 = use_profile(p2, collections_root=root, game_dir=game)
+    assert r2["undeployed"] > 0, r2
+    assert not (game / "Data" / "m.esp").exists()
+
+
 # ---------------------------------------------------------------------------
 # CLI commands
 # ---------------------------------------------------------------------------
