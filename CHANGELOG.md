@@ -4,6 +4,61 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.0] - 2026-12-02
+
+Profile switching. Create named sets of collections and mods, then deploy
+a set as a unit. Switching undeploys the current set and deploys the new
+one. Profiles live in the user config and span collections. Game IDs were
+added so every tracked entity can be referenced by number or name.
+
+### Added
+
+- **Profile switching.** `nexus-dl profiles create <name> --game <domain-or-id>`
+  creates an empty profile. `profiles add` / `profiles remove` manage its
+  contents (collections or mods, auto-detected from the reference you pass).
+  `profiles use <id>` deploys a profile, undeploying whatever was previously
+  deployed. `profiles duplicate` copies a profile. `profiles delete` removes
+  one. The shell has matching `/profile` commands.
+
+- **Game IDs.** Games in the config get numeric IDs. `--game` accepts a
+  bare number or a domain string (e.g. `--game 1` or `--game skyrimspecialedition`).
+
+- **Auto-populated game directory.** `profiles create` looks up the game
+  directory from the config entry and saves it to the profile. No need to
+  pass `--game-dir` on every deploy.
+
+- **`--json` on profile subcommands.** `nexus-dl profiles list --json` works
+  alongside the global `--json` flag.
+
+### Changed
+
+- **Version banner removed.** `nexus-dl v{version}` no longer prints on
+  every command. Use `--version` to check.
+
+- **`profiles create` requires `--game`.** A profile without a game cannot
+  deploy. The shell syntax is `/profile create <name> <game>`.
+
+- **Honest add/remove messages.** Adding something already in a profile
+  says "already in profile" instead of "Added". Removing something not in
+  a profile says "not in profile" instead of "Removed". Same behavior in
+  the shell.
+
+- **Long error output summarized.** Undeploy failures that list hundreds
+  of per-file reasons now show the first line and a count, not every line.
+
+### Fixed
+
+- **`profiles use` undeploy step was dead code.** Switching profiles never
+  undeployed the previous set because the scan loop checked for a field
+  that doesn't exist on `CollectionSummary`. Found during live testing.
+
+- **`add_mod` preserved per-mod state on re-add.** `enabled`, `fomod_picks`,
+  `contributed_files`, `fomod_config`, and `position` survive re-syncs.
+
+- **`remove` refuses protected files.** State files, lock files, journals,
+  and backup directories are never deleted even if named in
+  `contributed_files`.
+
 ## [0.5.0] - 2026-11-25
 
 The front door and hardening release. `nexus-dl setup` configures the tool

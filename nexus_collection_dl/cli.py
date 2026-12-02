@@ -106,24 +106,26 @@ def main(
 ) -> None:
     """Download mod collections from Nexus Mods."""
     global console
-    if json_mode:
+    if json_mode or "--json" in sys.argv:
         # stdout belongs to the JSON envelope and nothing else. Every human
         # diagnostic (banner, update notice, warnings, progress prose) moves
         # to stderr so a caller can pipe stdout straight into a parser.
         console = Console(stderr=True)
-        if ctx.invoked_subcommand in {"shell", "nxm", "handler"}:
+        if json_mode and ctx.invoked_subcommand in {"shell", "nxm", "handler"}:
             raise click.UsageError(
                 "--json is not supported for "
                 f"'{ctx.invoked_subcommand}': it is interactive or config-only, "
                 "not a result-producing command"
             )
-    quiet = json_mode or ctx.invoked_subcommand in _QUIET_SUBCOMMANDS
+    quiet = (
+        json_mode
+        or "--json" in sys.argv
+        or ctx.invoked_subcommand in _QUIET_SUBCOMMANDS
+    )
     if not quiet:
         update_msg = check_for_update()
         if update_msg:
             console.print(f"[yellow]{update_msg}[/yellow]")
-        else:
-            console.print(f"[dim]nexus-dl v{__version__}[/dim]")
 
     # Key resolution precedence lives in keystore.resolve_api_key:
     # explicit flag > NEXUS_API_KEY env > stored key. The option's
@@ -2596,3 +2598,182 @@ def handler_uninstall(ctx: click.Context) -> None:
 
 if __name__ == "__main__":
     main()
+
+
+# ---------------------------------------------------------------------------
+# profiles: named sets of collections and mods
+# ---------------------------------------------------------------------------
+
+
+@main.group(name="profiles")
+def profiles_group():
+    """Switch between mod sets (profiles)."""
+
+
+@profiles_group.command(name="list")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def profiles_list(ctx: click.Context, json_flag: bool) -> None:
+    """List all profiles."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .profiles import list_profiles
+    profiles = list_profiles()
+    if _emit_result(ctx, {"profiles": profiles}):
+        return
+    if not profiles:
+        console.print("No profiles. Create one with 'nexus-dl profiles create <name>'.")
+        return
+    table = Table(title="Profiles")
+    table.add_column("ID", style="cyan")
+    table.add_column("Name", style="bold")
+    table.add_column("Game", style="dim")
+    table.add_column("Contents", style="dim")
+    for p in profiles:
+        contents = f"{len(p.get('collections', []))} collections, {len(p.get('mods', []))} mods"
+        table.add_row(str(p["id"]), p.get("name", ""), p.get("game", ""), contents)
+    console.print(table)
+
+
+@profiles_group.command(name="create")
+@click.argument("name")
+@click.option("--game", required=True, help="Game domain or ID for this profile.")
+@click.option("--game-dir", type=click.Path(path_type=Path), default=None, help="Game directory override.")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def profiles_create(ctx: click.Context, name: str, game: str, game_dir: Path | None, json_flag: bool) -> None:
+    """Create an empty profile. Requires --game (domain or ID from config)."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .config import UserConfig
+    from .profiles import ProfileError, create_profile, resolve_game_ref
+    try:
+        cfg = UserConfig.load()
+        resolved = resolve_game_ref(game, cfg.games)
+        resolved_game_dir = str(game_dir) if game_dir else resolved.get("game_dir", "")
+        pid = create_profile(
+            name, game=resolved["domain"], game_dir=resolved_game_dir
+        )
+    except ProfileError as e:
+        _fail(ctx, e)
+    if _emit_result(ctx, {"id": pid, "name": name}):
+        return
+    console.print(f"[green]Profile {pid} created:[/green] {name}")
+
+
+@profiles_group.command(name="add")
+@click.argument("profile_id")
+@click.argument("collection_or_mod")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def profiles_add(ctx: click.Context, profile_id: str, collection_or_mod: str, json_flag: bool) -> None:
+    """Add a collection or mod to a profile."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .profiles import ProfileError, add_to_profile, detect_ref, resolve_profile
+    try:
+        pid = resolve_profile(profile_id)
+        kind, ref = detect_ref(collection_or_mod)
+        status = add_to_profile(pid, kind, ref)
+    except ProfileError as e:
+        _fail(ctx, e)
+    if _emit_result(ctx, {"profile": pid, "status": status, "ref": {"kind": kind, "ref": ref}}):
+        return
+    if status == "already_present":
+        console.print(f"[yellow]{kind} {ref} is already in profile {pid}.[/yellow]")
+    else:
+        console.print(f"[green]Added {kind} {ref} to profile {pid}.[/green]")
+
+
+@profiles_group.command(name="remove")
+@click.argument("profile_id")
+@click.argument("collection_or_mod")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def profiles_remove(ctx: click.Context, profile_id: str, collection_or_mod: str, json_flag: bool) -> None:
+    """Remove a collection or mod from a profile."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .profiles import ProfileError, detect_ref, remove_from_profile, resolve_profile
+    try:
+        pid = resolve_profile(profile_id)
+        kind, ref = detect_ref(collection_or_mod)
+        status = remove_from_profile(pid, kind, ref)
+    except ProfileError as e:
+        _fail(ctx, e)
+    if _emit_result(ctx, {"profile": pid, "status": status, "ref": {"kind": kind, "ref": ref}}):
+        return
+    if status == "not_present":
+        console.print(f"[yellow]{kind} {ref} is not in profile {pid}.[/yellow]")
+    else:
+        console.print(f"[green]Removed {kind} {ref} from profile {pid}.[/green]")
+
+
+@profiles_group.command(name="use")
+@click.argument("profile_id")
+@click.option("--game-dir", type=click.Path(path_type=Path), default=None, help="Game directory override.")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def profiles_use(ctx: click.Context, profile_id: str, game_dir: Path | None, json_flag: bool) -> None:
+    """Deploy a profile (undeploy the current set first)."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .config import UserConfig
+    from .profiles import ProfileError, resolve_profile, use_profile
+    try:
+        pid = resolve_profile(profile_id)
+        cfg = UserConfig.load()
+        result = use_profile(
+            pid,
+            collections_root=Path(cfg.collections_root) if cfg.collections_root else None,
+            game_dir=game_dir,
+        )
+    except ProfileError as e:
+        _fail(ctx, e)
+    if _emit_result(ctx, {"profile": pid, **result}):
+        return
+    for err in result.get("errors", []):
+        console.print(f"[yellow]Warning:[/yellow] {err}")
+    console.print(
+        f"[green]Deployed {result['deployed']} files"
+        f" (undeployed {result['undeployed']}).[/green]"
+    )
+
+
+@profiles_group.command(name="duplicate")
+@click.argument("profile_id")
+@click.argument("new_name")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def profiles_duplicate(ctx: click.Context, profile_id: str, new_name: str, json_flag: bool) -> None:
+    """Copy a profile to a new name."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .profiles import ProfileError, duplicate_profile, resolve_profile
+    try:
+        src = resolve_profile(profile_id)
+        new_id = duplicate_profile(src, new_name)
+    except ProfileError as e:
+        _fail(ctx, e)
+    if _emit_result(ctx, {"id": new_id, "name": new_name}):
+        return
+    console.print(f"[green]Profile {new_id} created:[/green] {new_name} (copy of {src})")
+
+
+@profiles_group.command(name="delete")
+@click.argument("profile_id")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def profiles_delete(ctx: click.Context, profile_id: str, json_flag: bool) -> None:
+    """Delete a profile."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .profiles import ProfileError, delete_profile, resolve_profile
+    try:
+        pid = resolve_profile(profile_id)
+        delete_profile(pid)
+    except ProfileError as e:
+        _fail(ctx, e)
+    if _emit_result(ctx, {"deleted": pid}):
+        return
+    console.print(f"[green]Profile {pid} deleted.[/green]")
