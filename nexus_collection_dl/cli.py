@@ -2639,12 +2639,12 @@ def profiles_list(ctx: click.Context, json_flag: bool) -> None:
 
 @profiles_group.command(name="create")
 @click.argument("name")
-@click.option("--game", default="", help="Game domain for this profile.")
+@click.option("--game", required=True, help="Game domain for this profile.")
 @click.option("--game-dir", type=click.Path(path_type=Path), default=None, help="Game directory.")
 @click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
 @click.pass_context
 def profiles_create(ctx: click.Context, name: str, game: str, game_dir: Path | None, json_flag: bool) -> None:
-    """Create an empty profile."""
+    """Create an empty profile. Requires --game."""
     if json_flag:
         ctx.obj["json_mode"] = True
     from .profiles import ProfileError, create_profile
@@ -2655,11 +2655,6 @@ def profiles_create(ctx: click.Context, name: str, game: str, game_dir: Path | N
     if _emit_result(ctx, {"id": pid, "name": name}):
         return
     console.print(f"[green]Profile {pid} created:[/green] {name}")
-    if not game:
-        console.print(
-            "[yellow]Warning:[/yellow] no game set. "
-            "Deploying this profile will need --game-dir or a game in the config."
-        )
 
 
 @profiles_group.command(name="add")

@@ -315,7 +315,7 @@ def test_cli_profiles_list_create_delete(tmp_path, monkeypatch):
     assert r.exit_code == 0
     assert "No profiles" in r.output
 
-    r = CliRunner().invoke(cli_module.main, ["profiles", "create", "my-profile"])
+    r = CliRunner().invoke(cli_module.main, ["profiles", "create", "my-profile", "--game", "skyrimspecialedition"])
     assert r.exit_code == 0
     assert "created" in r.output.lower()
 
@@ -334,7 +334,7 @@ def test_cli_profiles_add_remove(tmp_path, monkeypatch):
 
     from nexus_collection_dl import cli as cli_module
 
-    CliRunner().invoke(cli_module.main, ["profiles", "create", "test"])
+    CliRunner().invoke(cli_module.main, ["profiles", "create", "test", "--game", "skyrimspecialedition"])
 
     r = CliRunner().invoke(cli_module.main, ["profiles", "add", "1", "12345"])
     assert r.exit_code == 0
@@ -355,7 +355,7 @@ def test_cli_profiles_duplicate(tmp_path, monkeypatch):
 
     from nexus_collection_dl import cli as cli_module
 
-    CliRunner().invoke(cli_module.main, ["profiles", "create", "original"])
+    CliRunner().invoke(cli_module.main, ["profiles", "create", "original", "--game", "skyrimspecialedition"])
     CliRunner().invoke(cli_module.main, ["profiles", "add", "1", "12345"])
 
     r = CliRunner().invoke(cli_module.main, ["profiles", "duplicate", "1", "my-copy"])
@@ -369,7 +369,7 @@ def test_cli_profiles_json(tmp_path, monkeypatch):
 
     from nexus_collection_dl import cli as cli_module
 
-    CliRunner().invoke(cli_module.main, ["profiles", "create", "json-test"])
+    CliRunner().invoke(cli_module.main, ["profiles", "create", "json-test", "--game", "skyrimspecialedition"])
 
     r = CliRunner().invoke(cli_module.main, ["--json", "profiles", "list"])
     assert r.exit_code == 0
@@ -412,7 +412,7 @@ def test_add_duplicate_collection_says_already_present(tmp_path, monkeypatch):
 
     from nexus_collection_dl import cli as cli_module
 
-    CliRunner().invoke(cli_module.main, ["profiles", "create", "t"])
+    CliRunner().invoke(cli_module.main, ["profiles", "create", "t", "--game", "skyrimspecialedition"])
     CliRunner().invoke(cli_module.main, ["profiles", "add", "1", "My Collection"])
     r = CliRunner().invoke(cli_module.main, ["profiles", "add", "1", "My Collection"])
     assert r.exit_code == 0
@@ -429,7 +429,7 @@ def test_remove_absent_mod_says_not_present(tmp_path, monkeypatch):
 
     from nexus_collection_dl import cli as cli_module
 
-    CliRunner().invoke(cli_module.main, ["profiles", "create", "t"])
+    CliRunner().invoke(cli_module.main, ["profiles", "create", "t", "--game", "skyrimspecialedition"])
     r = CliRunner().invoke(cli_module.main, ["profiles", "remove", "1", "99999"])
     assert r.exit_code == 0
     assert "not in" in r.output.lower() or "no change" in r.output.lower(), r.output
@@ -445,7 +445,7 @@ def test_profiles_list_json_subcommand_flag(tmp_path, monkeypatch):
 
     from nexus_collection_dl import cli as cli_module
 
-    CliRunner().invoke(cli_module.main, ["profiles", "create", "j"])
+    CliRunner().invoke(cli_module.main, ["profiles", "create", "j", "--game", "skyrimspecialedition"])
     r = CliRunner().invoke(cli_module.main, ["profiles", "list", "--json"])
     assert r.exit_code == 0, r.output
     # The version banner may appear before the JSON in test captures;
@@ -458,15 +458,74 @@ def test_profiles_list_json_subcommand_flag(tmp_path, monkeypatch):
     assert len(data["result"]["profiles"]) == 1
 
 
-def test_create_without_game_warns(tmp_path, monkeypatch):
-    """Creating a profile without --game should warn about deploy needing it."""
+def test_create_without_game_errors(tmp_path, monkeypatch):
+    """Creating a profile without --game should error, not warn."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
     from click.testing import CliRunner
 
     from nexus_collection_dl import cli as cli_module
 
     r = CliRunner().invoke(cli_module.main, ["profiles", "create", "testprofile"])
-    assert r.exit_code == 0
-    assert "warning" in r.output.lower(), (
-        f"should warn when no --game: {r.output}"
+    assert r.exit_code != 0, f"should fail without --game: {r.output}"
+    assert "game" in r.output.lower(), f"should mention game: {r.output}"
+
+
+def test_shell_add_duplicate_says_already_present(tmp_path, monkeypatch):
+    """Shell /profile add for a duplicate must say 'already in profile'."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from nexus_collection_dl.profiles import add_to_profile, create_profile
+    from nexus_collection_dl.shell import _ShellSession
+
+    pid = create_profile("t", game="skyrimspecialedition")
+    add_to_profile(pid, "collection", "My Collection")
+
+    shell = _ShellSession.__new__(_ShellSession)
+    import io
+
+    from rich.console import Console
+    shell.console = Console(file=io.StringIO(), force_terminal=False, width=80)
+    shell._cmd_profile(f"add {pid} My Collection")
+    output = shell.console.file.getvalue()
+    assert "already" in output.lower(), output
+    assert "added" not in output.lower().replace("already", ""), (
+        f"should not say 'added' for duplicate: {output}"
     )
+
+
+def test_shell_remove_absent_says_not_present(tmp_path, monkeypatch):
+    """Shell /profile remove for an absent item must say 'not in profile'."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from nexus_collection_dl.profiles import create_profile
+    from nexus_collection_dl.shell import _ShellSession
+
+    pid = create_profile("t", game="skyrimspecialedition")
+
+    shell = _ShellSession.__new__(_ShellSession)
+    import io
+
+    from rich.console import Console
+    shell.console = Console(file=io.StringIO(), force_terminal=False, width=80)
+    shell._cmd_profile(f"remove {pid} 99999")
+    output = shell.console.file.getvalue()
+    assert "not in" in output.lower() or "no change" in output.lower(), output
+    assert "removed" not in output.lower().replace("not in", "").replace("no change", ""), (
+        f"should not say 'removed' for absent item: {output}"
+    )
+
+
+def test_shell_create_requires_game(tmp_path, monkeypatch):
+    """Shell /profile create without a game should error, not create."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from nexus_collection_dl.shell import _ShellSession
+
+    shell = _ShellSession.__new__(_ShellSession)
+    import io
+
+    from rich.console import Console
+    shell.console = Console(file=io.StringIO(), force_terminal=False, width=80)
+    shell._cmd_profile("create no-game")
+    output = shell.console.file.getvalue()
+    assert "game" in output.lower(), f"should require game: {output}"
+
+    from nexus_collection_dl.profiles import list_profiles
+    assert list_profiles() == [], "should not have created a profile"
