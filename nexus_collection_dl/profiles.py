@@ -250,19 +250,16 @@ def use_profile(
     # 1. Undeploy whatever is currently deployed across all collections
     scan = scan_collections(root)
     for s in scan.collections:
-        if not hasattr(s, "dir"):
-            continue
-        coll_dir = root / s.name
-        state_file = coll_dir / ".nexus-state.json"
-        if not state_file.exists():
+        coll_dir = s.path
+        if not (coll_dir / ".nexus-state.json").exists():
             continue
         try:
             state = _load_state(coll_dir)
             if state.deployed_files:
-                r = svc.undeploy(coll_dir, game_dir=resolved_game)
-                undeployed += getattr(r, "removed_count", 0) or len(state.deployed_files)
+                undeployed += svc.undeploy(coll_dir, game_dir=resolved_game)
         except Exception as e:
             from .errmsg import exception_reason
+            undeployed += getattr(e, "removed", 0)
             errors.append(f"undeploy {s.name}: {exception_reason(e)}")
 
     # 2. Deploy each collection in the profile
@@ -285,7 +282,7 @@ def use_profile(
         # Find which collection has this mod
         found = False
         for s in scan.collections:
-            coll_dir = root / s.name
+            coll_dir = s.path
             if not (coll_dir / ".nexus-state.json").exists():
                 continue
             try:
