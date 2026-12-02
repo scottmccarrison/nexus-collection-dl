@@ -2607,7 +2607,11 @@ if __name__ == "__main__":
 
 @main.group(name="profiles")
 def profiles_group():
-    """Switch between mod sets (profiles)."""
+    """Switch between mod sets (profiles).
+
+    Profile arguments accept an ID (bare number) or a name. Game
+    arguments accept a domain or a numeric ID from the config.
+    """
 
 
 @profiles_group.command(name="list")
@@ -2662,12 +2666,12 @@ def profiles_create(ctx: click.Context, name: str, game: str, game_dir: Path | N
 
 
 @profiles_group.command(name="add")
-@click.argument("profile_id")
+@click.argument("profile_id", metavar="PROFILE")
 @click.argument("collection_or_mod")
 @click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
 @click.pass_context
 def profiles_add(ctx: click.Context, profile_id: str, collection_or_mod: str, json_flag: bool) -> None:
-    """Add a collection or mod to a profile."""
+    """Add a collection or mod to a profile. PROFILE is an ID or name."""
     if json_flag:
         ctx.obj["json_mode"] = True
     from .profiles import ProfileError, add_to_profile, detect_ref, resolve_profile
@@ -2686,12 +2690,12 @@ def profiles_add(ctx: click.Context, profile_id: str, collection_or_mod: str, js
 
 
 @profiles_group.command(name="remove")
-@click.argument("profile_id")
+@click.argument("profile_id", metavar="PROFILE")
 @click.argument("collection_or_mod")
 @click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
 @click.pass_context
 def profiles_remove(ctx: click.Context, profile_id: str, collection_or_mod: str, json_flag: bool) -> None:
-    """Remove a collection or mod from a profile."""
+    """Remove a collection or mod from a profile. PROFILE is an ID or name."""
     if json_flag:
         ctx.obj["json_mode"] = True
     from .profiles import ProfileError, detect_ref, remove_from_profile, resolve_profile
@@ -2710,12 +2714,12 @@ def profiles_remove(ctx: click.Context, profile_id: str, collection_or_mod: str,
 
 
 @profiles_group.command(name="use")
-@click.argument("profile_id")
+@click.argument("profile_id", metavar="PROFILE")
 @click.option("--game-dir", type=click.Path(path_type=Path), default=None, help="Game directory override.")
 @click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
 @click.pass_context
 def profiles_use(ctx: click.Context, profile_id: str, game_dir: Path | None, json_flag: bool) -> None:
-    """Deploy a profile (undeploy the current set first)."""
+    """Deploy a profile (undeploy the current set first). PROFILE is an ID or name."""
     if json_flag:
         ctx.obj["json_mode"] = True
     from .config import UserConfig
@@ -2741,12 +2745,12 @@ def profiles_use(ctx: click.Context, profile_id: str, game_dir: Path | None, jso
 
 
 @profiles_group.command(name="duplicate")
-@click.argument("profile_id")
+@click.argument("profile_id", metavar="PROFILE")
 @click.argument("new_name")
 @click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
 @click.pass_context
 def profiles_duplicate(ctx: click.Context, profile_id: str, new_name: str, json_flag: bool) -> None:
-    """Copy a profile to a new name."""
+    """Copy a profile to a new name. PROFILE is an ID or name."""
     if json_flag:
         ctx.obj["json_mode"] = True
     from .profiles import ProfileError, duplicate_profile, resolve_profile
@@ -2761,11 +2765,11 @@ def profiles_duplicate(ctx: click.Context, profile_id: str, new_name: str, json_
 
 
 @profiles_group.command(name="delete")
-@click.argument("profile_id")
+@click.argument("profile_id", metavar="PROFILE")
 @click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
 @click.pass_context
 def profiles_delete(ctx: click.Context, profile_id: str, json_flag: bool) -> None:
-    """Delete a profile."""
+    """Delete a profile. PROFILE is an ID or name."""
     if json_flag:
         ctx.obj["json_mode"] = True
     from .profiles import ProfileError, delete_profile, resolve_profile

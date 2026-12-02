@@ -448,12 +448,10 @@ def test_profiles_list_json_subcommand_flag(tmp_path, monkeypatch):
     CliRunner().invoke(cli_module.main, ["profiles", "create", "j", "--game", "skyrimspecialedition"])
     r = CliRunner().invoke(cli_module.main, ["profiles", "list", "--json"])
     assert r.exit_code == 0, r.output
-    # The version banner may appear before the JSON in test captures;
-    # strip it so the test validates the JSON payload.
+    # Strip any non-JSON prefix (update notice, etc.) before the envelope.
     output = r.output
-    if output.startswith("nexus-dl"):
-        output = output[output.index("\n") + 1:]
-    data = json.loads(output)
+    json_start = output.index("{")
+    data = json.loads(output[json_start:])
     assert data["ok"] is True
     assert len(data["result"]["profiles"]) == 1
 
@@ -539,13 +537,21 @@ def test_shell_create_requires_game(tmp_path, monkeypatch):
 def test_no_version_banner_on_every_command(tmp_path, monkeypatch):
     """The version banner should not appear on every command output."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    import re
+
     from click.testing import CliRunner
 
     from nexus_collection_dl import cli as cli_module
 
     r = CliRunner().invoke(cli_module.main, ["profiles", "list"])
     assert r.exit_code == 0
-    assert "nexus-dl v" not in r.output, f"banner leaked: {r.output}"
+    # The banner is a standalone line like "nexus-dl v0.5.0".
+    # An update notice ("nexus-dl v0.5.0 - update available...") is fine.
+    banner_lines = [
+        line for line in r.output.splitlines()
+        if re.match(r"^nexus-dl v[\d.]+\s*$", line.strip())
+    ]
+    assert not banner_lines, f"banner leaked: {banner_lines}"
 
 
 def test_game_id_resolves_from_config(tmp_path, monkeypatch):
