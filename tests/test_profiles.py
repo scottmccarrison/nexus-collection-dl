@@ -448,12 +448,10 @@ def test_profiles_list_json_subcommand_flag(tmp_path, monkeypatch):
     CliRunner().invoke(cli_module.main, ["profiles", "create", "j", "--game", "skyrimspecialedition"])
     r = CliRunner().invoke(cli_module.main, ["profiles", "list", "--json"])
     assert r.exit_code == 0, r.output
-    # The version banner may appear before the JSON in test captures;
-    # strip it so the test validates the JSON payload.
+    # Strip any non-JSON prefix (update notice, etc.) before the envelope.
     output = r.output
-    if output.startswith("nexus-dl"):
-        output = output[output.index("\n") + 1:]
-    data = json.loads(output)
+    json_start = output.index("{")
+    data = json.loads(output[json_start:])
     assert data["ok"] is True
     assert len(data["result"]["profiles"]) == 1
 
@@ -539,13 +537,21 @@ def test_shell_create_requires_game(tmp_path, monkeypatch):
 def test_no_version_banner_on_every_command(tmp_path, monkeypatch):
     """The version banner should not appear on every command output."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    import re
+
     from click.testing import CliRunner
 
     from nexus_collection_dl import cli as cli_module
 
     r = CliRunner().invoke(cli_module.main, ["profiles", "list"])
     assert r.exit_code == 0
-    assert "nexus-dl v" not in r.output, f"banner leaked: {r.output}"
+    # The banner is a standalone line like "nexus-dl v0.5.0".
+    # An update notice ("nexus-dl v0.5.0 - update available...") is fine.
+    banner_lines = [
+        line for line in r.output.splitlines()
+        if re.match(r"^nexus-dl v[\d.]+\s*$", line.strip())
+    ]
+    assert not banner_lines, f"banner leaked: {banner_lines}"
 
 
 def test_game_id_resolves_from_config(tmp_path, monkeypatch):
@@ -630,3 +636,202 @@ def test_game_ref_unknown_errors(tmp_path, monkeypatch):
         ["profiles", "create", "p2", "--game", "nonexistent"],
     )
     assert r.exit_code == 0, f"should accept unknown domain: {r.output}"
+
+
+# ---------------------------------------------------------------------------
+# #200: profiles set-game-dir
+# ---------------------------------------------------------------------------
+
+
+def test_set_game_dir_updates_profile(tmp_path, monkeypatch):
+    """set-game-dir changes the profile's game_dir in place."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from click.testing import CliRunner
+
+    from nexus_collection_dl import cli as cli_module
+    from nexus_collection_dl.profiles import get_profile
+
+    CliRunner().invoke(
+        cli_module.main,
+        ["profiles", "create", "t", "--game", "skyrimspecialedition"],
+    )
+    r = CliRunner().invoke(
+        cli_module.main,
+        ["profiles", "set-game-dir", "1", "/new/game/path"],
+    )
+    assert r.exit_code == 0, r.output
+    p = get_profile("1")
+    assert p["game_dir"] == "/new/game/path", p
+
+
+def test_set_game_dir_unknown_profile_errors(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from click.testing import CliRunner
+
+    from nexus_collection_dl import cli as cli_module
+
+    r = CliRunner().invoke(
+        cli_module.main,
+        ["profiles", "set-game-dir", "99", "/some/path"],
+    )
+    assert r.exit_code != 0
+
+
+def test_set_game_dir_shell(tmp_path, monkeypatch):
+    """Shell /profile set-game-dir works the same."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from nexus_collection_dl.profiles import create_profile
+    from nexus_collection_dl.shell import _ShellSession
+
+    pid = create_profile("t", game="skyrimspecialedition")
+    shell = _ShellSession.__new__(_ShellSession)
+    import io
+
+    from rich.console import Console
+    shell.console = Console(file=io.StringIO(), force_terminal=False, width=80)
+    shell._cmd_profile(f"set-game-dir {pid} /new/path")
+    output = shell.console.file.getvalue()
+    assert "/new/path" in output, output
+
+    from nexus_collection_dl.profiles import get_profile
+    p = get_profile(pid)
+    assert p["game_dir"] == "/new/path", p
+
+
+# ---------------------------------------------------------------------------
+# #105: bug-report diagnostic collector
+# ---------------------------------------------------------------------------
+
+
+def test_bug_report_collects_diagnostics(tmp_path, monkeypatch):
+    """bug-report outputs version, config summary, and system info."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from click.testing import CliRunner
+
+    from nexus_collection_dl import cli as cli_module
+
+    r = CliRunner().invoke(cli_module.main, ["bug-report"])
+    assert r.exit_code == 0, r.output
+    assert "version" in r.output.lower(), r.output
+    assert "config" in r.output.lower() or "collections" in r.output.lower(), r.output
+    assert "python" in r.output.lower() or "platform" in r.output.lower(), r.output
+
+
+def test_bug_report_json(tmp_path, monkeypatch):
+    """bug-report --json outputs a machine-readable envelope."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    import json as json_mod
+
+    from click.testing import CliRunner
+
+    from nexus_collection_dl import cli as cli_module
+
+    r = CliRunner().invoke(cli_module.main, ["--json", "bug-report"])
+    assert r.exit_code == 0, r.output
+    output = r.output
+    json_start = output.index("{")
+    data = json_mod.loads(output[json_start:])
+    assert data["ok"] is True
+    assert "version" in data["result"]
+
+
+def test_bug_command_builds_url(tmp_path, monkeypatch):
+    """bug <title> <description> builds a GitHub issue URL and opens it."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    import shutil
+
+    opened = []
+    monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url))
+    monkeypatch.setattr("webbrowser.get", lambda *a, **kw: object())
+    monkeypatch.setattr(shutil, "which", lambda cmd: "/usr/bin/xdg-open")
+    from click.testing import CliRunner
+
+    from nexus_collection_dl import cli as cli_module
+
+    r = CliRunner().invoke(
+        cli_module.main,
+        ["bug", "My bug title", "Something broke"],
+    )
+    assert r.exit_code == 0, r.output
+    assert len(opened) == 1, f"should open exactly one URL: {opened}"
+    url = opened[0]
+    assert "issues/new" in url
+    assert "title=" in url
+    assert "body=" in url
+    assert "My+bug+title" in url or "My%20bug%20title" in url
+
+
+def test_shell_bug_builds_url(tmp_path, monkeypatch):
+    """Shell /bug <title> <description> opens a browser to file."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    import shutil
+
+    opened = []
+    monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url))
+    monkeypatch.setattr("webbrowser.get", lambda *a, **kw: object())
+    monkeypatch.setattr(shutil, "which", lambda cmd: "/usr/bin/xdg-open")
+    from nexus_collection_dl.shell import _ShellSession
+
+    shell = _ShellSession.__new__(_ShellSession)
+    import io
+
+    from rich.console import Console
+    shell.console = Console(file=io.StringIO(), force_terminal=False, width=80)
+    shell._cmd_bug("My title Something went wrong")
+    assert len(opened) == 1, f"should open exactly one URL: {opened}"
+    assert "issues/new" in opened[0]
+
+
+def test_shell_bug_report_parity(tmp_path, monkeypatch):
+    """Shell /bug-report prints diagnostics like the CLI does."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from nexus_collection_dl.shell import _ShellSession
+
+    shell = _ShellSession.__new__(_ShellSession)
+    import io
+
+    from rich.console import Console
+    shell.console = Console(file=io.StringIO(), force_terminal=False, width=80)
+    shell._cmd_bug_report("")
+    output = shell.console.file.getvalue()
+    assert "version" in output.lower(), output
+
+
+def test_bug_no_browser_shows_url(tmp_path, monkeypatch):
+    """When no browser is available, bug prints the URL instead of failing silently."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    import webbrowser
+
+    def fake_get(*a, **kw):
+        raise webbrowser.Error("no browser")
+
+    monkeypatch.setattr(webbrowser, "get", fake_get)
+    from click.testing import CliRunner
+
+    from nexus_collection_dl import cli as cli_module
+
+    r = CliRunner().invoke(cli_module.main, ["bug", "Title", "Desc"])
+    assert r.exit_code == 0, r.output
+    assert "https://github.com" in r.output, r.output
+    assert "browser" in r.output.lower() or "open" in r.output.lower(), r.output
+
+
+def test_shell_bug_no_browser_shows_url(tmp_path, monkeypatch):
+    """Shell /bug falls back to printing the URL when no browser exists."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    import webbrowser
+
+    def fake_get(*a, **kw):
+        raise webbrowser.Error("no browser")
+
+    monkeypatch.setattr(webbrowser, "get", fake_get)
+    from nexus_collection_dl.shell import _ShellSession
+
+    shell = _ShellSession.__new__(_ShellSession)
+    import io
+
+    from rich.console import Console
+    shell.console = Console(file=io.StringIO(), force_terminal=False, width=80)
+    shell._cmd_bug("Title Desc here")
+    output = shell.console.file.getvalue()
+    assert "https://github.com" in output, output

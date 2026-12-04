@@ -1981,6 +1981,125 @@ def health(ctx: click.Context, root_dir: Path | None) -> None:
             console.print(f"      [dim]{escape(c.remedy)}[/dim]")
 
 
+@main.command(name="bug-report")
+@click.pass_context
+def bug_report(ctx: click.Context) -> None:
+    """Collect diagnostic info for a bug report.
+
+    Prints version, platform, config summary, and collection state
+    overview. Use --json for a machine-readable envelope. Never prints
+    secrets (API keys, tokens).
+    """
+    result = _collect_diagnostics()
+
+    if _emit_result(ctx, result):
+        return
+
+    console.print("[bold]nexus-dl bug report[/bold]")
+    console.print(f"  version:         {result['version']}")
+    console.print(f"  python:          {result['python']}")
+    console.print(f"  platform:        {result['platform']}")
+    console.print(f"  collections:     {result['config']['collections_root']}")
+    console.print(f"  games:           {', '.join(result['config']['games'])}")
+    console.print(f"  profiles:        {result['profiles']}")
+
+
+def _collect_diagnostics() -> dict:
+    """Gather version, platform, config, and profile counts. No secrets."""
+    import platform as plat
+    import sys as sys_mod
+
+    from .config import UserConfig
+
+    cfg = UserConfig.load()
+    collections_root = cfg.collections_root or "(not set)"
+    game_names = [g.get("domain", "?") for g in cfg.games] or ["(none)"]
+
+    from .profiles import list_profiles
+    try:
+        profiles = list_profiles()
+    except Exception:
+        profiles = []
+
+    return {
+        "version": __version__,
+        "python": sys_mod.version.split()[0],
+        "platform": plat.platform(),
+        "config": {
+            "collections_root": collections_root,
+            "games": game_names,
+            "game_count": len(cfg.games),
+        },
+        "profiles": len(profiles),
+    }
+
+
+def _bug_report_body(title: str, description: str) -> str:
+    """Format the full bug report body for a GitHub issue."""
+    d = _collect_diagnostics()
+    return (
+        f"## Description\n\n{description}\n\n"
+        f"## Environment\n\n"
+        f"- version: {d['version']}\n"
+        f"- python: {d['python']}\n"
+        f"- platform: {d['platform']}\n"
+        f"- collections: {d['config']['collections_root']}\n"
+        f"- games: {', '.join(d['config']['games'])}\n"
+        f"- profiles: {d['profiles']}\n"
+    )
+
+
+def _open_bug_url(title: str, description: str) -> tuple[str, bool]:
+    """Build the GitHub new-issue URL and open it.
+
+    Returns (url, opened). opened is False when no browser is
+    available; the caller should print the URL for manual use.
+    """
+    import shutil
+    import urllib.parse
+    import webbrowser
+
+    body = _bug_report_body(title, description)
+    base = "https://github.com/scottmccarrison/nexus-collection-dl/issues/new"
+    params = urllib.parse.urlencode({"title": title, "body": body})
+    url = f"{base}?{params}"
+
+    # Detect a browser before trying to open. webbrowser.open() silently
+    # returns False on headless systems or when no browser is installed.
+    try:
+        webbrowser.get()
+    except Exception:
+        return url, False
+
+    # Also check xdg-open on Linux: webbrowser.get() can return a
+    # controller whose binary is missing.
+    import sys
+    if sys.platform.startswith("linux") and not shutil.which("xdg-open"):
+        return url, False
+
+    webbrowser.open(url)
+    return url, True
+
+
+@main.command(name="bug")
+@click.argument("title")
+@click.argument("description")
+@click.pass_context
+def bug(ctx: click.Context, title: str, description: str) -> None:
+    """File a bug report in the browser with diagnostics pre-filled.
+
+    Opens a GitHub issue with the title, description, and environment
+    info ready to submit. Use bug-report to inspect diagnostics first.
+    """
+    url, opened = _open_bug_url(title, description)
+    if opened:
+        console.print("[green]Bug report opened in browser:[/green]")
+        console.print(f"  {url}")
+    else:
+        console.print("[yellow]No browser found.[/yellow] Open this URL manually:")
+        console.print(f"  {url}")
+
+
 @main.command(name="shell")
 @click.argument(
     "root_dir",
@@ -2607,7 +2726,11 @@ if __name__ == "__main__":
 
 @main.group(name="profiles")
 def profiles_group():
-    """Switch between mod sets (profiles)."""
+    """Switch between mod sets (profiles).
+
+    Profile arguments accept an ID (bare number) or a name. Game
+    arguments accept a domain or a numeric ID from the config.
+    """
 
 
 @profiles_group.command(name="list")
@@ -2662,12 +2785,12 @@ def profiles_create(ctx: click.Context, name: str, game: str, game_dir: Path | N
 
 
 @profiles_group.command(name="add")
-@click.argument("profile_id")
+@click.argument("profile_id", metavar="PROFILE")
 @click.argument("collection_or_mod")
 @click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
 @click.pass_context
 def profiles_add(ctx: click.Context, profile_id: str, collection_or_mod: str, json_flag: bool) -> None:
-    """Add a collection or mod to a profile."""
+    """Add a collection or mod to a profile. PROFILE is an ID or name."""
     if json_flag:
         ctx.obj["json_mode"] = True
     from .profiles import ProfileError, add_to_profile, detect_ref, resolve_profile
@@ -2686,12 +2809,12 @@ def profiles_add(ctx: click.Context, profile_id: str, collection_or_mod: str, js
 
 
 @profiles_group.command(name="remove")
-@click.argument("profile_id")
+@click.argument("profile_id", metavar="PROFILE")
 @click.argument("collection_or_mod")
 @click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
 @click.pass_context
 def profiles_remove(ctx: click.Context, profile_id: str, collection_or_mod: str, json_flag: bool) -> None:
-    """Remove a collection or mod from a profile."""
+    """Remove a collection or mod from a profile. PROFILE is an ID or name."""
     if json_flag:
         ctx.obj["json_mode"] = True
     from .profiles import ProfileError, detect_ref, remove_from_profile, resolve_profile
@@ -2710,12 +2833,12 @@ def profiles_remove(ctx: click.Context, profile_id: str, collection_or_mod: str,
 
 
 @profiles_group.command(name="use")
-@click.argument("profile_id")
+@click.argument("profile_id", metavar="PROFILE")
 @click.option("--game-dir", type=click.Path(path_type=Path), default=None, help="Game directory override.")
 @click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
 @click.pass_context
 def profiles_use(ctx: click.Context, profile_id: str, game_dir: Path | None, json_flag: bool) -> None:
-    """Deploy a profile (undeploy the current set first)."""
+    """Deploy a profile (undeploy the current set first). PROFILE is an ID or name."""
     if json_flag:
         ctx.obj["json_mode"] = True
     from .config import UserConfig
@@ -2741,12 +2864,12 @@ def profiles_use(ctx: click.Context, profile_id: str, game_dir: Path | None, jso
 
 
 @profiles_group.command(name="duplicate")
-@click.argument("profile_id")
+@click.argument("profile_id", metavar="PROFILE")
 @click.argument("new_name")
 @click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
 @click.pass_context
 def profiles_duplicate(ctx: click.Context, profile_id: str, new_name: str, json_flag: bool) -> None:
-    """Copy a profile to a new name."""
+    """Copy a profile to a new name. PROFILE is an ID or name."""
     if json_flag:
         ctx.obj["json_mode"] = True
     from .profiles import ProfileError, duplicate_profile, resolve_profile
@@ -2761,11 +2884,11 @@ def profiles_duplicate(ctx: click.Context, profile_id: str, new_name: str, json_
 
 
 @profiles_group.command(name="delete")
-@click.argument("profile_id")
+@click.argument("profile_id", metavar="PROFILE")
 @click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
 @click.pass_context
 def profiles_delete(ctx: click.Context, profile_id: str, json_flag: bool) -> None:
-    """Delete a profile."""
+    """Delete a profile. PROFILE is an ID or name."""
     if json_flag:
         ctx.obj["json_mode"] = True
     from .profiles import ProfileError, delete_profile, resolve_profile
@@ -2777,3 +2900,23 @@ def profiles_delete(ctx: click.Context, profile_id: str, json_flag: bool) -> Non
     if _emit_result(ctx, {"deleted": pid}):
         return
     console.print(f"[green]Profile {pid} deleted.[/green]")
+
+
+@profiles_group.command(name="set-game-dir")
+@click.argument("profile_id", metavar="PROFILE")
+@click.argument("path", type=click.Path(path_type=Path))
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def profiles_set_game_dir(ctx: click.Context, profile_id: str, path: Path, json_flag: bool) -> None:
+    """Set a profile's game directory. PROFILE is an ID or name."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .profiles import ProfileError, resolve_profile, set_game_dir
+    try:
+        pid = resolve_profile(profile_id)
+        new_path = set_game_dir(pid, str(path))
+    except ProfileError as e:
+        _fail(ctx, e)
+    if _emit_result(ctx, {"profile": pid, "game_dir": new_path}):
+        return
+    console.print(f"[green]Profile {pid} game dir set to:[/green] {new_path}")
