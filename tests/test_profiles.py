@@ -738,8 +738,12 @@ def test_bug_report_json(tmp_path, monkeypatch):
 def test_bug_command_builds_url(tmp_path, monkeypatch):
     """bug <title> <description> builds a GitHub issue URL and opens it."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    import shutil
+
     opened = []
     monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url))
+    monkeypatch.setattr("webbrowser.get", lambda *a, **kw: object())
+    monkeypatch.setattr(shutil, "which", lambda cmd: "/usr/bin/xdg-open")
     from click.testing import CliRunner
 
     from nexus_collection_dl import cli as cli_module
@@ -760,8 +764,12 @@ def test_bug_command_builds_url(tmp_path, monkeypatch):
 def test_shell_bug_builds_url(tmp_path, monkeypatch):
     """Shell /bug <title> <description> opens a browser to file."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    import shutil
+
     opened = []
     monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url))
+    monkeypatch.setattr("webbrowser.get", lambda *a, **kw: object())
+    monkeypatch.setattr(shutil, "which", lambda cmd: "/usr/bin/xdg-open")
     from nexus_collection_dl.shell import _ShellSession
 
     shell = _ShellSession.__new__(_ShellSession)
