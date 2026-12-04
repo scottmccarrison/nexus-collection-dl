@@ -787,3 +787,43 @@ def test_shell_bug_report_parity(tmp_path, monkeypatch):
     shell._cmd_bug_report("")
     output = shell.console.file.getvalue()
     assert "version" in output.lower(), output
+
+
+def test_bug_no_browser_shows_url(tmp_path, monkeypatch):
+    """When no browser is available, bug prints the URL instead of failing silently."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    import webbrowser
+
+    def fake_get(*a, **kw):
+        raise webbrowser.Error("no browser")
+
+    monkeypatch.setattr(webbrowser, "get", fake_get)
+    from click.testing import CliRunner
+
+    from nexus_collection_dl import cli as cli_module
+
+    r = CliRunner().invoke(cli_module.main, ["bug", "Title", "Desc"])
+    assert r.exit_code == 0, r.output
+    assert "https://github.com" in r.output, r.output
+    assert "browser" in r.output.lower() or "open" in r.output.lower(), r.output
+
+
+def test_shell_bug_no_browser_shows_url(tmp_path, monkeypatch):
+    """Shell /bug falls back to printing the URL when no browser exists."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    import webbrowser
+
+    def fake_get(*a, **kw):
+        raise webbrowser.Error("no browser")
+
+    monkeypatch.setattr(webbrowser, "get", fake_get)
+    from nexus_collection_dl.shell import _ShellSession
+
+    shell = _ShellSession.__new__(_ShellSession)
+    import io
+
+    from rich.console import Console
+    shell.console = Console(file=io.StringIO(), force_terminal=False, width=80)
+    shell._cmd_bug("Title Desc here")
+    output = shell.console.file.getvalue()
+    assert "https://github.com" in output, output

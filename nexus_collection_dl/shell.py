@@ -1949,8 +1949,11 @@ class _ShellSession:
             self.console.print("Usage: /bug <title> <description>")
             return
         from .cli import _open_bug_url
-        url = _open_bug_url(parts[0], parts[1])
-        self.console.print("[green]Bug report opened in browser:[/green]")
+        url, opened = _open_bug_url(parts[0], parts[1])
+        if opened:
+            self.console.print("[green]Bug report opened in browser:[/green]")
+        else:
+            self.console.print("[yellow]No browser found.[/yellow] Open this URL manually:")
         self.console.print(f"  {escape(url)}")
 
     def _cmd_bug_report(self, rest: str) -> None:
