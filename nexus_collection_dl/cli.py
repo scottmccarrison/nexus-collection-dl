@@ -2049,8 +2049,13 @@ def _bug_report_body(title: str, description: str) -> str:
     )
 
 
-def _open_bug_url(title: str, description: str) -> str:
-    """Build the GitHub new-issue URL and open it. Returns the URL."""
+def _open_bug_url(title: str, description: str) -> tuple[str, bool]:
+    """Build the GitHub new-issue URL and open it.
+
+    Returns (url, opened). opened is False when no browser is
+    available; the caller should print the URL for manual use.
+    """
+    import shutil
     import urllib.parse
     import webbrowser
 
@@ -2058,8 +2063,22 @@ def _open_bug_url(title: str, description: str) -> str:
     base = "https://github.com/scottmccarrison/nexus-collection-dl/issues/new"
     params = urllib.parse.urlencode({"title": title, "body": body})
     url = f"{base}?{params}"
+
+    # Detect a browser before trying to open. webbrowser.open() silently
+    # returns False on headless systems or when no browser is installed.
+    try:
+        webbrowser.get()
+    except Exception:
+        return url, False
+
+    # Also check xdg-open on Linux: webbrowser.get() can return a
+    # controller whose binary is missing.
+    import sys
+    if sys.platform.startswith("linux") and not shutil.which("xdg-open"):
+        return url, False
+
     webbrowser.open(url)
-    return url
+    return url, True
 
 
 @main.command(name="bug")
@@ -2072,9 +2091,13 @@ def bug(ctx: click.Context, title: str, description: str) -> None:
     Opens a GitHub issue with the title, description, and environment
     info ready to submit. Use bug-report to inspect diagnostics first.
     """
-    url = _open_bug_url(title, description)
-    console.print("[green]Bug report opened in browser:[/green]")
-    console.print(f"  {url}")
+    url, opened = _open_bug_url(title, description)
+    if opened:
+        console.print("[green]Bug report opened in browser:[/green]")
+        console.print(f"  {url}")
+    else:
+        console.print("[yellow]No browser found.[/yellow] Open this URL manually:")
+        console.print(f"  {url}")
 
 
 @main.command(name="shell")
