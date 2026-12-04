@@ -245,6 +245,15 @@ def delete_profile(profile: int | str) -> None:
     _save_profiles(profiles, next_id)
 
 
+def set_game_dir(profile: int | str, path: str) -> str:
+    """Update a profile's game directory. Returns the new path."""
+    pid = str(resolve_profile(profile))
+    profiles, next_id = _load_profiles()
+    profiles[pid]["game_dir"] = path
+    _save_profiles(profiles, next_id)
+    return path
+
+
 # ---------------------------------------------------------------------------
 # Deploy integration
 # ---------------------------------------------------------------------------

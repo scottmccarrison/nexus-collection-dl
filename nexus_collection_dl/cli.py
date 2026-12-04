@@ -1981,6 +1981,102 @@ def health(ctx: click.Context, root_dir: Path | None) -> None:
             console.print(f"      [dim]{escape(c.remedy)}[/dim]")
 
 
+@main.command(name="bug-report")
+@click.pass_context
+def bug_report(ctx: click.Context) -> None:
+    """Collect diagnostic info for a bug report.
+
+    Prints version, platform, config summary, and collection state
+    overview. Use --json for a machine-readable envelope. Never prints
+    secrets (API keys, tokens).
+    """
+    result = _collect_diagnostics()
+
+    if _emit_result(ctx, result):
+        return
+
+    console.print("[bold]nexus-dl bug report[/bold]")
+    console.print(f"  version:         {result['version']}")
+    console.print(f"  python:          {result['python']}")
+    console.print(f"  platform:        {result['platform']}")
+    console.print(f"  collections:     {result['config']['collections_root']}")
+    console.print(f"  games:           {', '.join(result['config']['games'])}")
+    console.print(f"  profiles:        {result['profiles']}")
+
+
+def _collect_diagnostics() -> dict:
+    """Gather version, platform, config, and profile counts. No secrets."""
+    import platform as plat
+    import sys as sys_mod
+
+    from .config import UserConfig
+
+    cfg = UserConfig.load()
+    collections_root = cfg.collections_root or "(not set)"
+    game_names = [g.get("domain", "?") for g in cfg.games] or ["(none)"]
+
+    from .profiles import list_profiles
+    try:
+        profiles = list_profiles()
+    except Exception:
+        profiles = []
+
+    return {
+        "version": __version__,
+        "python": sys_mod.version.split()[0],
+        "platform": plat.platform(),
+        "config": {
+            "collections_root": collections_root,
+            "games": game_names,
+            "game_count": len(cfg.games),
+        },
+        "profiles": len(profiles),
+    }
+
+
+def _bug_report_body(title: str, description: str) -> str:
+    """Format the full bug report body for a GitHub issue."""
+    d = _collect_diagnostics()
+    return (
+        f"## Description\n\n{description}\n\n"
+        f"## Environment\n\n"
+        f"- version: {d['version']}\n"
+        f"- python: {d['python']}\n"
+        f"- platform: {d['platform']}\n"
+        f"- collections: {d['config']['collections_root']}\n"
+        f"- games: {', '.join(d['config']['games'])}\n"
+        f"- profiles: {d['profiles']}\n"
+    )
+
+
+def _open_bug_url(title: str, description: str) -> str:
+    """Build the GitHub new-issue URL and open it. Returns the URL."""
+    import urllib.parse
+    import webbrowser
+
+    body = _bug_report_body(title, description)
+    base = "https://github.com/scottmccarrison/nexus-collection-dl/issues/new"
+    params = urllib.parse.urlencode({"title": title, "body": body})
+    url = f"{base}?{params}"
+    webbrowser.open(url)
+    return url
+
+
+@main.command(name="bug")
+@click.argument("title")
+@click.argument("description")
+@click.pass_context
+def bug(ctx: click.Context, title: str, description: str) -> None:
+    """File a bug report in the browser with diagnostics pre-filled.
+
+    Opens a GitHub issue with the title, description, and environment
+    info ready to submit. Use bug-report to inspect diagnostics first.
+    """
+    url = _open_bug_url(title, description)
+    console.print("[green]Bug report opened in browser:[/green]")
+    console.print(f"  {url}")
+
+
 @main.command(name="shell")
 @click.argument(
     "root_dir",
@@ -2781,3 +2877,23 @@ def profiles_delete(ctx: click.Context, profile_id: str, json_flag: bool) -> Non
     if _emit_result(ctx, {"deleted": pid}):
         return
     console.print(f"[green]Profile {pid} deleted.[/green]")
+
+
+@profiles_group.command(name="set-game-dir")
+@click.argument("profile_id", metavar="PROFILE")
+@click.argument("path", type=click.Path(path_type=Path))
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def profiles_set_game_dir(ctx: click.Context, profile_id: str, path: Path, json_flag: bool) -> None:
+    """Set a profile's game directory. PROFILE is an ID or name."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .profiles import ProfileError, resolve_profile, set_game_dir
+    try:
+        pid = resolve_profile(profile_id)
+        new_path = set_game_dir(pid, str(path))
+    except ProfileError as e:
+        _fail(ctx, e)
+    if _emit_result(ctx, {"profile": pid, "game_dir": new_path}):
+        return
+    console.print(f"[green]Profile {pid} game dir set to:[/green] {new_path}")
