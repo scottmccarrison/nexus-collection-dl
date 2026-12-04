@@ -4,6 +4,31 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.1] - 2026-12-04
+
+Patch release. Bug reporting, profile polish, and a missing-browser fix.
+
+### Added
+
+- **`bug` / `/bug`.** File a bug report from the CLI or shell. Opens a
+  GitHub issue with title, description, and environment diagnostics
+  pre-filled. Falls back to printing the URL when no browser is found.
+
+- **`bug-report` / `/bug-report`.** Print diagnostic info (version,
+  python, platform, config, profiles) for inspection before filing.
+
+- **`profiles set-game-dir` / `/profile set-game-dir`.** Change a
+  profile's game directory after creation.
+
+- **Profile help text.** Usage lines and docstrings now say arguments
+  accept an ID or name.
+
+### Changed
+
+- **Browser detection.** `bug` checks for an available browser before
+  trying to open one. Headless systems get the URL printed instead of a
+  silent failure.
+
 ## [0.6.0] - 2026-12-02
 
 Profile switching. Create named sets of collections and mods, then deploy
