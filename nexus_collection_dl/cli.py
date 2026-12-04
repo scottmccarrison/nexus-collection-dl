@@ -1981,6 +1981,55 @@ def health(ctx: click.Context, root_dir: Path | None) -> None:
             console.print(f"      [dim]{escape(c.remedy)}[/dim]")
 
 
+@main.command(name="bug-report")
+@click.pass_context
+def bug_report(ctx: click.Context) -> None:
+    """Collect diagnostic info for a bug report.
+
+    Prints version, platform, config summary, and collection state
+    overview. Use --json for a machine-readable envelope. Never prints
+    secrets (API keys, tokens).
+    """
+    import platform as plat
+    import sys as sys_mod
+
+    from .config import UserConfig
+
+    cfg = UserConfig.load()
+    collections_root = cfg.collections_root or "(not set)"
+    game_count = len(cfg.games)
+    game_names = [g.get("domain", "?") for g in cfg.games] or ["(none)"]
+
+    from .profiles import list_profiles
+    try:
+        profiles = list_profiles()
+    except Exception:
+        profiles = []
+
+    result = {
+        "version": __version__,
+        "python": sys_mod.version.split()[0],
+        "platform": plat.platform(),
+        "config": {
+            "collections_root": collections_root,
+            "games": game_names,
+            "game_count": game_count,
+        },
+        "profiles": len(profiles),
+    }
+
+    if _emit_result(ctx, result):
+        return
+
+    console.print("[bold]nexus-dl bug report[/bold]")
+    console.print(f"  version:         {result['version']}")
+    console.print(f"  python:          {result['python']}")
+    console.print(f"  platform:        {result['platform']}")
+    console.print(f"  collections:     {collections_root}")
+    console.print(f"  games:           {', '.join(game_names)}")
+    console.print(f"  profiles:        {result['profiles']}")
+
+
 @main.command(name="shell")
 @click.argument(
     "root_dir",
@@ -2781,3 +2830,23 @@ def profiles_delete(ctx: click.Context, profile_id: str, json_flag: bool) -> Non
     if _emit_result(ctx, {"deleted": pid}):
         return
     console.print(f"[green]Profile {pid} deleted.[/green]")
+
+
+@profiles_group.command(name="set-game-dir")
+@click.argument("profile_id", metavar="PROFILE")
+@click.argument("path", type=click.Path(path_type=Path))
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def profiles_set_game_dir(ctx: click.Context, profile_id: str, path: Path, json_flag: bool) -> None:
+    """Set a profile's game directory. PROFILE is an ID or name."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .profiles import ProfileError, resolve_profile, set_game_dir
+    try:
+        pid = resolve_profile(profile_id)
+        new_path = set_game_dir(pid, str(path))
+    except ProfileError as e:
+        _fail(ctx, e)
+    if _emit_result(ctx, {"profile": pid, "game_dir": new_path}):
+        return
+    console.print(f"[green]Profile {pid} game dir set to:[/green] {new_path}")

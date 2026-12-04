@@ -636,3 +636,100 @@ def test_game_ref_unknown_errors(tmp_path, monkeypatch):
         ["profiles", "create", "p2", "--game", "nonexistent"],
     )
     assert r.exit_code == 0, f"should accept unknown domain: {r.output}"
+
+
+# ---------------------------------------------------------------------------
+# #200: profiles set-game-dir
+# ---------------------------------------------------------------------------
+
+
+def test_set_game_dir_updates_profile(tmp_path, monkeypatch):
+    """set-game-dir changes the profile's game_dir in place."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from click.testing import CliRunner
+
+    from nexus_collection_dl import cli as cli_module
+    from nexus_collection_dl.profiles import get_profile
+
+    CliRunner().invoke(
+        cli_module.main,
+        ["profiles", "create", "t", "--game", "skyrimspecialedition"],
+    )
+    r = CliRunner().invoke(
+        cli_module.main,
+        ["profiles", "set-game-dir", "1", "/new/game/path"],
+    )
+    assert r.exit_code == 0, r.output
+    p = get_profile("1")
+    assert p["game_dir"] == "/new/game/path", p
+
+
+def test_set_game_dir_unknown_profile_errors(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from click.testing import CliRunner
+
+    from nexus_collection_dl import cli as cli_module
+
+    r = CliRunner().invoke(
+        cli_module.main,
+        ["profiles", "set-game-dir", "99", "/some/path"],
+    )
+    assert r.exit_code != 0
+
+
+def test_set_game_dir_shell(tmp_path, monkeypatch):
+    """Shell /profile set-game-dir works the same."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from nexus_collection_dl.profiles import create_profile
+    from nexus_collection_dl.shell import _ShellSession
+
+    pid = create_profile("t", game="skyrimspecialedition")
+    shell = _ShellSession.__new__(_ShellSession)
+    import io
+
+    from rich.console import Console
+    shell.console = Console(file=io.StringIO(), force_terminal=False, width=80)
+    shell._cmd_profile(f"set-game-dir {pid} /new/path")
+    output = shell.console.file.getvalue()
+    assert "/new/path" in output, output
+
+    from nexus_collection_dl.profiles import get_profile
+    p = get_profile(pid)
+    assert p["game_dir"] == "/new/path", p
+
+
+# ---------------------------------------------------------------------------
+# #105: bug-report diagnostic collector
+# ---------------------------------------------------------------------------
+
+
+def test_bug_report_collects_diagnostics(tmp_path, monkeypatch):
+    """bug-report outputs version, config summary, and system info."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from click.testing import CliRunner
+
+    from nexus_collection_dl import cli as cli_module
+
+    r = CliRunner().invoke(cli_module.main, ["bug-report"])
+    assert r.exit_code == 0, r.output
+    assert "version" in r.output.lower(), r.output
+    assert "config" in r.output.lower() or "collections" in r.output.lower(), r.output
+    assert "python" in r.output.lower() or "platform" in r.output.lower(), r.output
+
+
+def test_bug_report_json(tmp_path, monkeypatch):
+    """bug-report --json outputs a machine-readable envelope."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    import json as json_mod
+
+    from click.testing import CliRunner
+
+    from nexus_collection_dl import cli as cli_module
+
+    r = CliRunner().invoke(cli_module.main, ["--json", "bug-report"])
+    assert r.exit_code == 0, r.output
+    output = r.output
+    json_start = output.index("{")
+    data = json_mod.loads(output[json_start:])
+    assert data["ok"] is True
+    assert "version" in data["result"]

@@ -1796,6 +1796,7 @@ class _ShellSession:
         /profile use <id>                     deploy this profile
         /profile duplicate <id> <new-name>    copy a profile
         /profile delete <id>                  delete a profile
+        /profile set-game-dir <id> <path>     change a profile's game directory
         """
         from .profiles import (
             ProfileError,
@@ -1806,6 +1807,7 @@ class _ShellSession:
             duplicate_profile,
             remove_from_profile,
             resolve_profile,
+            set_game_dir,
         )
         parts = rest.split(None, 1)
         if not parts:
@@ -1871,6 +1873,14 @@ class _ShellSession:
                 pid = resolve_profile(args)
                 delete_profile(pid)
                 self.console.print(f"[green]Profile {pid} deleted.[/green]")
+            elif action == "set-game-dir":
+                a = args.split(None, 1)
+                if len(a) < 2:
+                    self.console.print("Usage: /profile set-game-dir <id> <path>")
+                    return
+                pid = resolve_profile(a[0])
+                new_path = set_game_dir(pid, a[1])
+                self.console.print(f"[green]Profile {pid} game dir set to:[/green] {escape(new_path)}")
             else:
                 self.console.print(f"Unknown action {escape(action)}. Try /help /profile")
         except ProfileError as e:
