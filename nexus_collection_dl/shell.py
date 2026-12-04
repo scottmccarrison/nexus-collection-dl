@@ -250,6 +250,12 @@ _COMMAND_HELP = (
     _CommandHelp(
         "/exit", "leave the shell (alias of /quit)", ("/exit",), in_table=False
     ),
+    _CommandHelp(
+        "/bug", "file a bug report in the browser", ("/bug <title> <description>",)
+    ),
+    _CommandHelp(
+        "/bug-report", "show diagnostic info for a bug report", ("/bug-report",)
+    ),
 )
 
 # Command word (no slash) -> help spec. Every key of _COMMANDS has one:
@@ -1933,6 +1939,35 @@ class _ShellSession:
         else:
             self.console.print("[green]You are up to date.[/green]")
 
+    def _cmd_bug(self, rest: str) -> None:
+        """File a bug report in the browser.
+
+        /bug <title> <description>   opens a GitHub issue pre-filled
+        """
+        parts = rest.split(None, 1)
+        if len(parts) < 2:
+            self.console.print("Usage: /bug <title> <description>")
+            return
+        from .cli import _open_bug_url
+        url = _open_bug_url(parts[0], parts[1])
+        self.console.print("[green]Bug report opened in browser:[/green]")
+        self.console.print(f"  {escape(url)}")
+
+    def _cmd_bug_report(self, rest: str) -> None:
+        """Show diagnostic info for a bug report.
+
+        /bug-report   prints version, config, and environment
+        """
+        from .cli import _collect_diagnostics
+        d = _collect_diagnostics()
+        self.console.print("[bold]nexus-dl bug report[/bold]")
+        self.console.print(f"  version:         {d['version']}")
+        self.console.print(f"  python:          {d['python']}")
+        self.console.print(f"  platform:        {d['platform']}")
+        self.console.print(f"  collections:     {d['config']['collections_root']}")
+        self.console.print(f"  games:           {', '.join(d['config']['games'])}")
+        self.console.print(f"  profiles:        {d['profiles']}")
+
     def _cmd_config(self, rest: str) -> None:
         """Show or change the collections root.
 
@@ -1976,6 +2011,8 @@ class _ShellSession:
         "/config": _cmd_config,
         "/update": _cmd_update,
         "/profile": _cmd_profile,
+        "/bug": _cmd_bug,
+        "/bug-report": _cmd_bug_report,
     }
 
 

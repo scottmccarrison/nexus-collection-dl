@@ -1990,33 +1990,7 @@ def bug_report(ctx: click.Context) -> None:
     overview. Use --json for a machine-readable envelope. Never prints
     secrets (API keys, tokens).
     """
-    import platform as plat
-    import sys as sys_mod
-
-    from .config import UserConfig
-
-    cfg = UserConfig.load()
-    collections_root = cfg.collections_root or "(not set)"
-    game_count = len(cfg.games)
-    game_names = [g.get("domain", "?") for g in cfg.games] or ["(none)"]
-
-    from .profiles import list_profiles
-    try:
-        profiles = list_profiles()
-    except Exception:
-        profiles = []
-
-    result = {
-        "version": __version__,
-        "python": sys_mod.version.split()[0],
-        "platform": plat.platform(),
-        "config": {
-            "collections_root": collections_root,
-            "games": game_names,
-            "game_count": game_count,
-        },
-        "profiles": len(profiles),
-    }
+    result = _collect_diagnostics()
 
     if _emit_result(ctx, result):
         return
@@ -2025,9 +1999,82 @@ def bug_report(ctx: click.Context) -> None:
     console.print(f"  version:         {result['version']}")
     console.print(f"  python:          {result['python']}")
     console.print(f"  platform:        {result['platform']}")
-    console.print(f"  collections:     {collections_root}")
-    console.print(f"  games:           {', '.join(game_names)}")
+    console.print(f"  collections:     {result['config']['collections_root']}")
+    console.print(f"  games:           {', '.join(result['config']['games'])}")
     console.print(f"  profiles:        {result['profiles']}")
+
+
+def _collect_diagnostics() -> dict:
+    """Gather version, platform, config, and profile counts. No secrets."""
+    import platform as plat
+    import sys as sys_mod
+
+    from .config import UserConfig
+
+    cfg = UserConfig.load()
+    collections_root = cfg.collections_root or "(not set)"
+    game_names = [g.get("domain", "?") for g in cfg.games] or ["(none)"]
+
+    from .profiles import list_profiles
+    try:
+        profiles = list_profiles()
+    except Exception:
+        profiles = []
+
+    return {
+        "version": __version__,
+        "python": sys_mod.version.split()[0],
+        "platform": plat.platform(),
+        "config": {
+            "collections_root": collections_root,
+            "games": game_names,
+            "game_count": len(cfg.games),
+        },
+        "profiles": len(profiles),
+    }
+
+
+def _bug_report_body(title: str, description: str) -> str:
+    """Format the full bug report body for a GitHub issue."""
+    d = _collect_diagnostics()
+    return (
+        f"## Description\n\n{description}\n\n"
+        f"## Environment\n\n"
+        f"- version: {d['version']}\n"
+        f"- python: {d['python']}\n"
+        f"- platform: {d['platform']}\n"
+        f"- collections: {d['config']['collections_root']}\n"
+        f"- games: {', '.join(d['config']['games'])}\n"
+        f"- profiles: {d['profiles']}\n"
+    )
+
+
+def _open_bug_url(title: str, description: str) -> str:
+    """Build the GitHub new-issue URL and open it. Returns the URL."""
+    import urllib.parse
+    import webbrowser
+
+    body = _bug_report_body(title, description)
+    base = "https://github.com/scottmccarrison/nexus-collection-dl/issues/new"
+    params = urllib.parse.urlencode({"title": title, "body": body})
+    url = f"{base}?{params}"
+    webbrowser.open(url)
+    return url
+
+
+@main.command(name="bug")
+@click.argument("title")
+@click.argument("description")
+@click.pass_context
+def bug(ctx: click.Context, title: str, description: str) -> None:
+    """File a bug report in the browser with diagnostics pre-filled.
+
+    Opens a GitHub issue with the title, description, and environment
+    info ready to submit. Use bug-report to inspect diagnostics first.
+    """
+    url = _open_bug_url(title, description)
+    console.print("[green]Bug report opened in browser:[/green]")
+    console.print(f"  {url}")
 
 
 @main.command(name="shell")

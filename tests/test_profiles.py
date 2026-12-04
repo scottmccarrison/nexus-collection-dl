@@ -733,3 +733,57 @@ def test_bug_report_json(tmp_path, monkeypatch):
     data = json_mod.loads(output[json_start:])
     assert data["ok"] is True
     assert "version" in data["result"]
+
+
+def test_bug_command_builds_url(tmp_path, monkeypatch):
+    """bug <title> <description> builds a GitHub issue URL and opens it."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    opened = []
+    monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url))
+    from click.testing import CliRunner
+
+    from nexus_collection_dl import cli as cli_module
+
+    r = CliRunner().invoke(
+        cli_module.main,
+        ["bug", "My bug title", "Something broke"],
+    )
+    assert r.exit_code == 0, r.output
+    assert len(opened) == 1, f"should open exactly one URL: {opened}"
+    url = opened[0]
+    assert "issues/new" in url
+    assert "title=" in url
+    assert "body=" in url
+    assert "My+bug+title" in url or "My%20bug%20title" in url
+
+
+def test_shell_bug_builds_url(tmp_path, monkeypatch):
+    """Shell /bug <title> <description> opens a browser to file."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    opened = []
+    monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url))
+    from nexus_collection_dl.shell import _ShellSession
+
+    shell = _ShellSession.__new__(_ShellSession)
+    import io
+
+    from rich.console import Console
+    shell.console = Console(file=io.StringIO(), force_terminal=False, width=80)
+    shell._cmd_bug("My title Something went wrong")
+    assert len(opened) == 1, f"should open exactly one URL: {opened}"
+    assert "issues/new" in opened[0]
+
+
+def test_shell_bug_report_parity(tmp_path, monkeypatch):
+    """Shell /bug-report prints diagnostics like the CLI does."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from nexus_collection_dl.shell import _ShellSession
+
+    shell = _ShellSession.__new__(_ShellSession)
+    import io
+
+    from rich.console import Console
+    shell.console = Console(file=io.StringIO(), force_terminal=False, width=80)
+    shell._cmd_bug_report("")
+    output = shell.console.file.getvalue()
+    assert "version" in output.lower(), output
