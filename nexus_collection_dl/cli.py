@@ -2177,6 +2177,65 @@ def conflicts_cmd(ctx: click.Context, mods_dir: Path, json_flag: bool) -> None:
         console.print(format_report(report))
 
 
+@main.command(name="logs")
+@click.argument("game", metavar="GAME")
+@click.option("--game-dir", type=click.Path(path_type=Path), default=None,
+              help="Game installation directory.")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def logs_cmd(ctx: click.Context, game: str, game_dir: Path | None, json_flag: bool) -> None:
+    """Show recent errors from game logs.
+
+    GAME is a game domain (e.g. skyrimspecialedition). Looks for known
+    log files and surfaces errors that may point to broken mods.
+    """
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .game_logs import (
+        get_log_config,
+        list_known_games,
+        read_game_logs,
+        summarize_logs,
+    )
+
+    if get_log_config(game) is None:
+        known = ", ".join(list_known_games())
+        _fail(ctx, ValueError(
+            f"No log config for game {game!r}. Known games: {known}"
+        ))
+
+    if game_dir is None:
+        _fail(ctx, ValueError("Pass --game-dir to point at the game installation."))
+
+    entries = read_game_logs(game, game_dir)
+
+    if _emit_result(ctx, {
+        "game": game,
+        "entries": [
+            {"file": e.file, "line": e.line_number, "severity": e.severity,
+             "text": e.text, "description": e.description}
+            for e in entries
+        ],
+        "summary": summarize_logs(entries),
+    }):
+        return
+
+    if not entries:
+        console.print("[green]No errors found in game logs.[/green]")
+        return
+
+    summary = summarize_logs(entries)
+    console.print(f"[bold]Game log errors[/bold] ({game})")
+    console.print(f"  errors: {summary.get('error', 0)}  warnings: {summary.get('warning', 0)}")
+    console.print()
+    for e in entries[:30]:
+        style = "red" if e.severity == "error" else "yellow"
+        console.print(f"  [{style}]{e.severity}[/{style}] {e.file}:{e.line_number}")
+        console.print(f"    {e.description}: {e.text[:100]}")
+    if len(entries) > 30:
+        console.print(f"  ... and {len(entries) - 30} more")
+
+
 @main.command(name="shell")
 @click.argument(
     "root_dir",
