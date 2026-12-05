@@ -2,6 +2,10 @@
 
 Download and manage [Nexus Mods](https://www.nexusmods.com/) collections on Linux and macOS. Works with any game - Baldur's Gate 3, Starfield, Cyberpunk 2077, you name it.
 
+**An interactive shell and CLI.** Open a shell with `nexus-dl` and manage mods with commands like `/sync`, `/deploy`, `/profile`. Or script it with `nexus-dl sync`, `nexus-dl deploy`, `nexus-dl profiles use`. Switch between mod sets, detect conflicts before they break your game, and troubleshoot broken mods with guided bisection.
+
+**Made by a modder, for modders.** I've been playing and modding games for many years. I built this tool because I wanted something I'd actually use to play Skyrim and Witcher 3 - a tool that gets out of your way and helps when things break.
+
 ## Quick start
 
 ```bash
