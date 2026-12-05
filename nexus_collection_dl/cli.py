@@ -308,6 +308,28 @@ def _is_json(ctx: click.Context) -> bool:
     return bool(ctx.obj and ctx.obj.get("json_mode"))
 
 
+def _warn_new_conflicts(ctx: click.Context, mods_dir: Path, mod_name: str) -> None:
+    """Surface file overlaps involving the newly added mod. Non-blocking."""
+    if _is_json(ctx):
+        return
+    try:
+        from .conflicts import detect_file_overlaps
+        from .state import CollectionState
+        state = CollectionState(mods_dir)
+        state.load()
+        overlaps = detect_file_overlaps(state.mods)
+        involving = [o for o in overlaps if mod_name in o.mod_names]
+        if involving:
+            console.print(f"\n[yellow]Conflicts with other mods ({len(involving)}):[/yellow]")
+            for o in involving[:5]:
+                console.print(f"  {o.path} (winner: {o.winning_mod})")
+            if len(involving) > 5:
+                console.print(f"  ... and {len(involving) - 5} more")
+            console.print("  Run 'nexus-dl conflicts' for the full report.")
+    except Exception:  # noqa: S110
+        pass  # conflict warning is best-effort, never blocks the add
+
+
 def _maybe_gc_nudge(ctx: click.Context, mods_dir: Path) -> None:
     """Point at reclaimable archive disk after a work command.
 
@@ -1177,6 +1199,9 @@ def add(
         console.print(f"  [bold]nexus-dl import {mods_dir}[/bold]")
     else:
         console.print(f"[green]Added '{result.mod_name}' as manual mod (phase 999).[/green]")
+
+    # Surface conflicts with the newly added mod.
+    _warn_new_conflicts(ctx, mods_dir, result.mod_name)
 
     _maybe_gc_nudge(ctx, mods_dir)
 
@@ -2215,7 +2240,7 @@ def _log_nxm(outcome: str, detail: str = "") -> None:
     """Record one status line in the nxm log; must never fail the command."""
     try:
         append_nxm_log(outcome, detail)
-    except Exception:  # noqa: S110 - best-effort logging: a broken log must never break nxm
+    except Exception:  # noqa: S110  # noqa: S110 - best-effort logging: a broken log must never break nxm
         pass
 
 
@@ -2234,7 +2259,7 @@ def _record_nxm_event(collection_dir: Path | None, payload: dict) -> None:
         return
     try:
         append_nxm_event(collection_dir, payload)
-    except Exception:  # noqa: S110 - best-effort: a broken event file must never break nxm
+    except Exception:  # noqa: S110  # noqa: S110 - best-effort: a broken event file must never break nxm
         pass
 
 
