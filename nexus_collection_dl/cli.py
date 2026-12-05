@@ -308,6 +308,28 @@ def _is_json(ctx: click.Context) -> bool:
     return bool(ctx.obj and ctx.obj.get("json_mode"))
 
 
+def _warn_new_conflicts(ctx: click.Context, mods_dir: Path, mod_name: str) -> None:
+    """Surface file overlaps involving the newly added mod. Non-blocking."""
+    if _is_json(ctx):
+        return
+    try:
+        from .conflicts import detect_file_overlaps
+        from .state import CollectionState
+        state = CollectionState(mods_dir)
+        state.load()
+        overlaps = detect_file_overlaps(state.mods)
+        involving = [o for o in overlaps if mod_name in o.mod_names]
+        if involving:
+            console.print(f"\n[yellow]Conflicts with other mods ({len(involving)}):[/yellow]")
+            for o in involving[:5]:
+                console.print(f"  {o.path} (winner: {o.winning_mod})")
+            if len(involving) > 5:
+                console.print(f"  ... and {len(involving) - 5} more")
+            console.print("  Run 'nexus-dl conflicts' for the full report.")
+    except Exception:  # noqa: S110
+        pass  # conflict warning is best-effort, never blocks the add
+
+
 def _maybe_gc_nudge(ctx: click.Context, mods_dir: Path) -> None:
     """Point at reclaimable archive disk after a work command.
 
@@ -1177,6 +1199,9 @@ def add(
         console.print(f"  [bold]nexus-dl import {mods_dir}[/bold]")
     else:
         console.print(f"[green]Added '{result.mod_name}' as manual mod (phase 999).[/green]")
+
+    # Surface conflicts with the newly added mod.
+    _warn_new_conflicts(ctx, mods_dir, result.mod_name)
 
     _maybe_gc_nudge(ctx, mods_dir)
 
@@ -2109,6 +2134,199 @@ def bug(ctx: click.Context, title: str, description: str) -> None:
         console.print(f"  {url}")
 
 
+@main.command(name="conflicts")
+@click.argument("mods_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def conflicts_cmd(ctx: click.Context, mods_dir: Path, json_flag: bool) -> None:
+    """Check for conflicts between mods in a collection.
+
+    Reports file overlaps (all games) and plugin record conflicts
+    (Bethesda). Run this to audit a collection before deploying.
+    """
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .conflicts import check_conflicts, format_report
+    from .state import CollectionState
+
+    try:
+        state = CollectionState(mods_dir)
+        state.load()
+    except Exception as e:
+        _fail(ctx, e)
+
+    report = check_conflicts(state.mods, mods_dir)
+
+    if _emit_result(ctx, {
+        "file_overlaps": [
+            {"path": o.path, "mods": o.mod_names, "winner": o.winning_mod}
+            for o in report.file_overlaps
+        ],
+        "plugin_conflicts": [
+            {"record": p.record_id, "type": p.record_type,
+             "plugins": p.plugin_names, "winner": p.winning_plugin}
+            for p in report.plugin_conflicts
+        ],
+        "total": report.total,
+    }):
+        return
+
+    if report.total == 0:
+        console.print("[green]No conflicts found.[/green]")
+    else:
+        console.print(format_report(report))
+
+
+@main.command(name="logs")
+@click.argument("game", metavar="GAME")
+@click.option("--game-dir", type=click.Path(path_type=Path), default=None,
+              help="Game installation directory.")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def logs_cmd(ctx: click.Context, game: str, game_dir: Path | None, json_flag: bool) -> None:
+    """Show recent errors from game logs.
+
+    GAME is a game domain (e.g. skyrimspecialedition). Looks for known
+    log files and surfaces errors that may point to broken mods.
+    """
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .game_logs import (
+        get_log_config,
+        list_known_games,
+        read_game_logs,
+        summarize_logs,
+    )
+
+    if get_log_config(game) is None:
+        known = ", ".join(list_known_games())
+        _fail(ctx, ValueError(
+            f"No log config for game {game!r}. Known games: {known}"
+        ))
+
+    if game_dir is None:
+        _fail(ctx, ValueError("Pass --game-dir to point at the game installation."))
+
+    entries = read_game_logs(game, game_dir)
+
+    if _emit_result(ctx, {
+        "game": game,
+        "entries": [
+            {"file": e.file, "line": e.line_number, "severity": e.severity,
+             "text": e.text, "description": e.description}
+            for e in entries
+        ],
+        "summary": summarize_logs(entries),
+    }):
+        return
+
+    if not entries:
+        console.print("[green]No errors found in game logs.[/green]")
+        return
+
+    summary = summarize_logs(entries)
+    console.print(f"[bold]Game log errors[/bold] ({game})")
+    console.print(f"  errors: {summary.get('error', 0)}  warnings: {summary.get('warning', 0)}")
+    console.print()
+    for e in entries[:30]:
+        style = "red" if e.severity == "error" else "yellow"
+        console.print(f"  [{style}]{e.severity}[/{style}] {e.file}:{e.line_number}")
+        console.print(f"    {e.description}: {e.text[:100]}")
+    if len(entries) > 30:
+        console.print(f"  ... and {len(entries) - 30} more")
+
+
+@main.command(name="troubleshoot")
+@click.argument("mods_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--game-dir", type=click.Path(path_type=Path), default=None,
+              help="Game installation directory for log analysis.")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def troubleshoot_cmd(ctx: click.Context, mods_dir: Path, game_dir: Path | None, json_flag: bool) -> None:
+    """Find the broken mod via log analysis and guided bisection.
+
+    First reads game logs for errors that name the culprit. If logs
+    don't identify it, runs a guided bisection: tests half the mods,
+    asks if the problem persists, narrows down.
+    """
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .state import CollectionState
+    from .troubleshoot import (
+        analyze_logs,
+        next_split,
+        record_result,
+        start_bisection,
+    )
+
+    try:
+        state = CollectionState(mods_dir)
+        state.load()
+    except Exception as e:
+        _fail(ctx, e)
+
+    mod_names = [m.name or m.filename for m in state.mods.values()]
+
+    # Layer 1: log analysis
+    findings = []
+    if game_dir and state.game_domain:
+        findings = analyze_logs(state.game_domain, Path(game_dir), mod_names)
+
+    high_conf = [f for f in findings if f.confidence == "high"]
+    if high_conf:
+        if _emit_result(ctx, {"findings": [
+            {"mod": f.mod_name, "description": f.description, "confidence": f.confidence}
+            for f in findings
+        ]}):
+            return
+        console.print("[bold]Found likely culprits in game logs:[/bold]")
+        for f in high_conf[:5]:
+            console.print(f"  [red]![/red] {f.mod_name}: {f.description}")
+            console.print(f"    {f.log_line[:100]}")
+        return
+
+    if _emit_result(ctx, {"findings": [
+        {"mod": f.mod_name, "description": f.description, "confidence": f.confidence}
+        for f in findings
+    ], "bisect_available": len(mod_names) >= 2}):
+        return
+
+    if findings:
+        console.print("[yellow]Log errors found but none clearly attributed:[/yellow]")
+        for f in findings[:5]:
+            console.print(f"  {f.description}: {f.log_line[:80]}")
+        console.print()
+
+    # Layer 2: guided bisection
+    if len(mod_names) < 2:
+        console.print("Not enough mods to bisect.")
+        return
+
+    console.print(f"[bold]Guided bisection[/bold] ({len(mod_names)} mods)")
+    console.print("We'll test half your mods at a time to find the culprit.")
+    console.print("After each test, launch the game and tell us if the problem persists.")
+    console.print()
+
+    state_bs = start_bisection(mod_names)
+    while state_bs.remaining > 1:
+        half_a, half_b = next_split(state_bs)
+        console.print(f"\n[bold]Test {state_bs.iterations + 1}[/bold] ({state_bs.remaining} candidates)")
+        console.print(f"  Deploying {len(half_a)} mods: {', '.join(half_a[:5])}{'...' if len(half_a) > 5 else ''}")
+        console.print(f"  (other half: {len(half_b)} mods)")
+        console.print()
+        console.print("  After launching the game, is the problem still there?")
+        answer = input("  [y=n still broken / n=fixed] > ").strip().lower()
+        broken = answer in ("y", "yes", "")
+        culprit = record_result(state_bs, half_a, broken)
+        if culprit:
+            console.print(f"\n[red]Culprit found:[/red] {culprit}")
+            console.print("Disable or update this mod.")
+            return
+
+    console.print(f"\n[red]Culprit found:[/red] {state_bs.candidates[0]}")
+    console.print("Disable or update this mod.")
+
+
 @main.command(name="shell")
 @click.argument(
     "root_dir",
@@ -2172,7 +2390,7 @@ def _log_nxm(outcome: str, detail: str = "") -> None:
     """Record one status line in the nxm log; must never fail the command."""
     try:
         append_nxm_log(outcome, detail)
-    except Exception:  # noqa: S110 - best-effort logging: a broken log must never break nxm
+    except Exception:  # noqa: S110  # noqa: S110 - best-effort logging: a broken log must never break nxm
         pass
 
 
@@ -2191,7 +2409,7 @@ def _record_nxm_event(collection_dir: Path | None, payload: dict) -> None:
         return
     try:
         append_nxm_event(collection_dir, payload)
-    except Exception:  # noqa: S110 - best-effort: a broken event file must never break nxm
+    except Exception:  # noqa: S110  # noqa: S110 - best-effort: a broken event file must never break nxm
         pass
 
 
