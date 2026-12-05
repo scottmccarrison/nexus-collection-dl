@@ -2135,7 +2135,7 @@ class _ShellSession:
             return
         entries = read_game_logs(game, game_dir)
         if not entries:
-            self.console.print("[green]No errors found in game logs.[/green]")
+            self.console.print("[green]No error evidence found in game logs.[/green]")
             return
         summary = summarize_logs(entries)
         self.console.print(f"[bold]Game log errors[/bold] ({game})")

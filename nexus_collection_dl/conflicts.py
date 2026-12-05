@@ -171,7 +171,13 @@ def check_conflicts(mods: dict[Any, Any], mods_dir: Path) -> ConflictReport:
 
 
 def format_report(report: ConflictReport) -> str:
-    """Human-readable conflict report."""
+    """Human-readable conflict report.
+
+    Plugin record conflicts are experimental: the parser does not
+    resolve master indices or use plugin load order, so results may
+    include false positives and wrong winners. File overlaps are
+    reliable.
+    """
     lines: list[str] = []
     if report.total == 0:
         return "No conflicts found."
@@ -186,11 +192,19 @@ def format_report(report: ConflictReport) -> str:
             lines.append(f"  ... and {len(report.file_overlaps) - 20} more")
 
     if report.plugin_conflicts:
-        lines.append(f"Plugin record conflicts ({len(report.plugin_conflicts)}):")
+        lines.append(
+            f"Plugin record overrides ({len(report.plugin_conflicts)}) "
+            "[EXPERIMENTAL - may include false positives]"
+        )
+        lines.append(
+            "  Note: this parser does not resolve master indices or use "
+            "plugin load order. Results may be wrong. Use xEdit for "
+            "authoritative conflict detection."
+        )
         for pc in report.plugin_conflicts[:20]:
             lines.append(f"  {pc.record_type} {pc.record_id}")
             lines.append(f"    overridden by: {', '.join(pc.plugin_names)}")
-            lines.append(f"    winner: {pc.winning_plugin}")
+            lines.append(f"    winner: {pc.winning_plugin} (by mod position, not plugin order)")
         if len(report.plugin_conflicts) > 20:
             lines.append(f"  ... and {len(report.plugin_conflicts) - 20} more")
 

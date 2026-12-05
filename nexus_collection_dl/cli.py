@@ -2221,7 +2221,9 @@ def logs_cmd(ctx: click.Context, game: str, game_dir: Path | None, json_flag: bo
         return
 
     if not entries:
-        console.print("[green]No errors found in game logs.[/green]")
+        console.print("[green]No error evidence found in game logs.[/green]")
+        console.print("  Note: logs may be disabled, stale, or absent.")
+        console.print("  This is not a guarantee of a healthy setup.")
         return
 
     summary = summarize_logs(entries)
