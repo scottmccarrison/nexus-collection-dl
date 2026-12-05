@@ -256,6 +256,17 @@ _COMMAND_HELP = (
     _CommandHelp(
         "/bug-report", "show diagnostic info for a bug report", ("/bug-report",)
     ),
+    _CommandHelp(
+        "/launch", "start the game for a profile", ("/launch <profile> [<config>]",)
+    ),
+    _CommandHelp(
+        "/manual-group", "manage standalone mod groups", (
+            "/manual-group",
+            "/manual-group create <name> <game>",
+            "/manual-group add <group> <ref>",
+            "/manual-group delete <group>",
+        ),
+    ),
 )
 
 # Command word (no slash) -> help spec. Every key of _COMMANDS has one:
@@ -1971,6 +1982,97 @@ class _ShellSession:
         self.console.print(f"  games:           {', '.join(d['config']['games'])}")
         self.console.print(f"  profiles:        {d['profiles']}")
 
+    def _cmd_launch(self, rest: str) -> None:
+        """Start the game for a profile.
+
+        /launch <profile> [<config>]
+        """
+        parts = rest.split(None, 1)
+        if not parts:
+            self.console.print("Usage: /launch <profile> [<config>]")
+            return
+        from .launch import LaunchError, launch
+        from .profiles import resolve_profile
+        try:
+            pid = resolve_profile(parts[0])
+            config = parts[1] if len(parts) > 1 else None
+            result = launch(pid, config)
+        except LaunchError as e:
+            self._emit_error(str(e))
+            return
+        self.console.print(f"[green]Launched:[/green] {escape(' '.join(result['command']))}")
+        self.console.print(f"  pid: {result['pid']}  config: {result['config']}")
+
+    def _cmd_manual_group(self, rest: str) -> None:
+        """Manage manual groups (standalone mods outside collections).
+
+        /manual-group                              list groups
+        /manual-group create <name> <game>         create a group
+        /manual-group add <group> <ref>            add a mod
+        /manual-group remove <group> <mod>         remove a mod
+        /manual-group delete <group>               delete a group
+        """
+        from .manual_groups import (
+            GroupError,
+            delete_group,
+            group_dir,
+            list_groups,
+            resolve_group,
+        )
+        parts = rest.split(None, 1)
+        if not parts:
+            groups = list_groups()
+            if not groups:
+                self.console.print("No manual groups. Create one with /manual-group create <name> <game>")
+                return
+            from rich.table import Table
+            table = Table(title="Manual groups")
+            table.add_column("ID", style="cyan")
+            table.add_column("Name", style="bold")
+            table.add_column("Game", style="dim")
+            for g in groups:
+                table.add_row(str(g.get("id", "")), g.get("name", ""), g.get("game", ""))
+            self.console.print(table)
+            return
+        action = parts[0].lower()
+        args = parts[1] if len(parts) > 1 else ""
+        try:
+            if action == "create":
+                a = args.split(None, 1)
+                if len(a) < 2:
+                    self.console.print("Usage: /manual-group create <name> <game>")
+                    return
+                from .manual_groups import create_group
+                gid = create_group(a[0], game=a[1])
+                self.console.print(f"[green]Group {gid} created:[/green] {escape(a[0])}")
+            elif action == "add":
+                a = args.split(None, 1)
+                if len(a) < 2:
+                    self.console.print("Usage: /manual-group add <group> <ref>")
+                    return
+                from .manual_groups import group_dir
+                from .service import ModManagerService
+                name = resolve_group(a[0])
+                gdir = group_dir(name)
+                svc = ModManagerService()
+                from .profiles import detect_ref
+                kind, val = detect_ref(a[1])
+                if kind == "mod":
+                    svc.add_mod(val, gdir)
+                else:
+                    svc.add_local(a[1], gdir)
+                self.console.print(f"[green]Added to group {escape(name)}.[/green]")
+            elif action == "remove":
+                self.console.print("[yellow]Group mod removal is not yet implemented.[/yellow]")
+            elif action == "delete":
+                name = resolve_group(args)
+                delete_group(name)
+                self.console.print(f"[green]Group {escape(name)} deleted.[/green]")
+            else:
+                self.console.print(f"Unknown action {escape(action)}. Try /help /manual-group")
+        except GroupError as e:
+            self._emit_error(str(e))
+
     def _cmd_config(self, rest: str) -> None:
         """Show or change the collections root.
 
@@ -2016,6 +2118,8 @@ class _ShellSession:
         "/profile": _cmd_profile,
         "/bug": _cmd_bug,
         "/bug-report": _cmd_bug_report,
+        "/launch": _cmd_launch,
+        "/manual-group": _cmd_manual_group,
     }
 
 

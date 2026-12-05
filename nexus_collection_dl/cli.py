@@ -2929,3 +2929,218 @@ def profiles_set_game_dir(ctx: click.Context, profile_id: str, path: Path, json_
     if _emit_result(ctx, {"profile": pid, "game_dir": new_path}):
         return
     console.print(f"[green]Profile {pid} game dir set to:[/green] {new_path}")
+
+
+@profiles_group.command(name="launch-add")
+@click.argument("profile_id", metavar="PROFILE")
+@click.argument("name")
+@click.argument("kind", type=click.Choice(["steam", "skse", "custom"]))
+@click.argument("value", required=False, default="")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def profiles_launch_add(ctx: click.Context, profile_id: str, name: str, kind: str, value: str, json_flag: bool) -> None:
+    """Add a launch config to a profile. VALUE is loader (skse) or command (custom)."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .launch import LaunchError, add_launch_config
+    from .profiles import resolve_profile
+    try:
+        pid = resolve_profile(profile_id)
+        lc_id = add_launch_config(pid, name, kind, loader=value, command=value)
+    except LaunchError as e:
+        _fail(ctx, e)
+    if _emit_result(ctx, {"profile": pid, "id": lc_id, "name": name}):
+        return
+    console.print(f"[green]Launch config {lc_id} added:[/green] {name} ({kind})")
+
+
+@profiles_group.command(name="launch-list")
+@click.argument("profile_id", metavar="PROFILE")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def profiles_launch_list(ctx: click.Context, profile_id: str, json_flag: bool) -> None:
+    """List launch configs for a profile."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .profiles import get_profile, resolve_profile
+    pid = resolve_profile(profile_id)
+    p = get_profile(pid)
+    configs = p.get("launch_configs", [])
+    if _emit_result(ctx, {"profile": pid, "launch_configs": configs}):
+        return
+    if not configs:
+        console.print("No launch configs. Add one with 'profiles launch-add'.")
+        return
+    from rich.table import Table
+    table = Table(title=f"Launch configs for profile {pid}")
+    table.add_column("ID", style="cyan")
+    table.add_column("Name", style="bold")
+    table.add_column("Kind", style="dim")
+    default = p.get("default_launch")
+    for lc in configs:
+        marker = " (default)" if lc.get("name") == default else ""
+        table.add_row(str(lc.get("id", "")), lc.get("name", "") + marker, lc.get("kind", ""))
+    console.print(table)
+
+
+@profiles_group.command(name="launch-remove")
+@click.argument("profile_id", metavar="PROFILE")
+@click.argument("config")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def profiles_launch_remove(ctx: click.Context, profile_id: str, config: str, json_flag: bool) -> None:
+    """Remove a launch config from a profile."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .launch import LaunchError, remove_launch_config
+    from .profiles import resolve_profile
+    try:
+        pid = resolve_profile(profile_id)
+        status = remove_launch_config(pid, config)
+    except LaunchError as e:
+        _fail(ctx, e)
+    if _emit_result(ctx, {"profile": pid, "status": status}):
+        return
+    if status == "not_present":
+        console.print(f"[yellow]Launch config {config!r} is not in profile {pid}.[/yellow]")
+    else:
+        console.print(f"[green]Launch config {config} removed from profile {pid}.[/green]")
+
+
+@profiles_group.command(name="launch-default")
+@click.argument("profile_id", metavar="PROFILE")
+@click.argument("config")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def profiles_launch_default(ctx: click.Context, profile_id: str, config: str, json_flag: bool) -> None:
+    """Set the default launch config. Pass 'none' to clear."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .launch import LaunchError, set_default_launch
+    from .profiles import resolve_profile
+    try:
+        pid = resolve_profile(profile_id)
+        val = None if config.lower() == "none" else config
+        set_default_launch(pid, val)
+    except LaunchError as e:
+        _fail(ctx, e)
+    if _emit_result(ctx, {"profile": pid, "default_launch": val}):
+        return
+    if val is None:
+        console.print(f"[green]Default launch config cleared for profile {pid}.[/green]")
+    else:
+        console.print(f"[green]Default launch config set to:[/green] {val}")
+
+
+@main.group(name="manual-groups")
+def manual_groups_group():
+    """Standalone mods outside collections, grouped for deploy."""
+
+
+@manual_groups_group.command(name="list")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def manual_groups_list(ctx: click.Context, json_flag: bool) -> None:
+    """List manual groups."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .manual_groups import list_groups
+    groups = list_groups()
+    if _emit_result(ctx, {"groups": groups}):
+        return
+    if not groups:
+        console.print("No manual groups. Create one with 'manual-groups create <name> <game>'.")
+        return
+    from rich.table import Table
+    table = Table(title="Manual groups")
+    table.add_column("ID", style="cyan")
+    table.add_column("Name", style="bold")
+    table.add_column("Game", style="dim")
+    table.add_column("Dir", style="dim")
+    for g in groups:
+        table.add_row(str(g.get("id", "")), g.get("name", ""), g.get("game", ""), g.get("dir", ""))
+    console.print(table)
+
+
+@manual_groups_group.command(name="create")
+@click.argument("name")
+@click.argument("game")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def manual_groups_create(ctx: click.Context, name: str, game: str, json_flag: bool) -> None:
+    """Create an empty manual group."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .manual_groups import GroupError, create_group
+    try:
+        gid = create_group(name, game=game)
+    except GroupError as e:
+        _fail(ctx, e)
+    if _emit_result(ctx, {"id": gid, "name": name}):
+        return
+    console.print(f"[green]Group {gid} created:[/green] {name}")
+
+
+@manual_groups_group.command(name="add")
+@click.argument("group")
+@click.argument("ref")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def manual_groups_add(ctx: click.Context, group: str, ref: str, json_flag: bool) -> None:
+    """Add a mod to a manual group. Auto-detects URL, nxm, or local path."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .manual_groups import GroupError, group_dir, resolve_group
+    from .service import ModManagerService
+    try:
+        name = resolve_group(group)
+        gdir = group_dir(name)
+        svc = ModManagerService()
+        # Auto-detect: URL = download, local path = add-local
+        from .profiles import detect_ref
+        kind, val = detect_ref(ref)
+        if kind == "mod":
+            svc.add_mod(val, gdir)
+        else:
+            svc.add_local(ref, gdir)
+    except (GroupError, Exception) as e:
+        _fail(ctx, e)
+    if _emit_result(ctx, {"group": name, "added": True}):
+        return
+    console.print(f"[green]Added to group {name}.[/green]")
+
+
+@manual_groups_group.command(name="delete")
+@click.argument("group")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def manual_groups_delete(ctx: click.Context, group: str, json_flag: bool) -> None:
+    """Delete a manual group (registry entry only, not files)."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .manual_groups import GroupError, delete_group, resolve_group
+    try:
+        name = resolve_group(group)
+        delete_group(name)
+    except GroupError as e:
+        _fail(ctx, e)
+    if _emit_result(ctx, {"deleted": name}):
+        return
+    console.print(f"[green]Group {name} deleted.[/green]")
+
+
+@main.command(name="launch")
+@click.argument("profile_id", metavar="PROFILE")
+@click.argument("config", required=False, default=None)
+@click.pass_context
+def launch_cmd(ctx: click.Context, profile_id: str, config: str | None) -> None:
+    """Start the game for a profile using its launch config."""
+    from .launch import LaunchError, launch
+    from .profiles import resolve_profile
+    try:
+        pid = resolve_profile(profile_id)
+        result = launch(pid, config)
+    except LaunchError as e:
+        _fail(ctx, e)
+    console.print(f"[green]Launched:[/green] {' '.join(result['command'])}")
+    console.print(f"  pid: {result['pid']}  config: {result['config']}")
