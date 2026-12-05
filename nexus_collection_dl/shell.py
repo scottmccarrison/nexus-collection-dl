@@ -267,6 +267,15 @@ _COMMAND_HELP = (
             "/manual-group delete <group>",
         ),
     ),
+    _CommandHelp(
+        "/conflicts", "check for conflicts between mods", ("/conflicts <dir>",)
+    ),
+    _CommandHelp(
+        "/logs", "show errors from game logs", ("/logs <game> [--game-dir <path>]",)
+    ),
+    _CommandHelp(
+        "/troubleshoot", "find the broken mod", ("/troubleshoot <dir> [--game-dir <path>]",)
+    ),
 )
 
 # Command word (no slash) -> help spec. Every key of _COMMANDS has one:
@@ -2073,6 +2082,130 @@ class _ShellSession:
         except GroupError as e:
             self._emit_error(str(e))
 
+    def _cmd_conflicts(self, rest: str) -> None:
+        """Check for conflicts between mods.
+
+        /conflicts <dir>   report file overlaps and plugin conflicts
+        """
+        if not rest.strip():
+            self.console.print("Usage: /conflicts <collection-dir>")
+            return
+        from .conflicts import check_conflicts, format_report
+        from .state import CollectionState
+        try:
+            mods_dir = Path(rest.strip())
+            state = CollectionState(mods_dir)
+            state.load()
+        except Exception as e:
+            self._emit_error(str(e))
+            return
+        report = check_conflicts(state.mods, mods_dir)
+        if report.total == 0:
+            self.console.print("[green]No conflicts found.[/green]")
+        else:
+            self.console.print(format_report(report))
+
+    def _cmd_logs(self, rest: str) -> None:
+        """Show errors from game logs.
+
+        /logs <game> [--game-dir <path>]
+        """
+        parts = rest.split()
+        if not parts:
+            self.console.print("Usage: /logs <game> [--game-dir <path>]")
+            return
+        game = parts[0]
+        game_dir = None
+        if "--game-dir" in parts:
+            idx = parts.index("--game-dir")
+            if idx + 1 < len(parts):
+                game_dir = Path(parts[idx + 1])
+        from .game_logs import (
+            get_log_config,
+            list_known_games,
+            read_game_logs,
+            summarize_logs,
+        )
+        if get_log_config(game) is None:
+            known = ", ".join(list_known_games())
+            self._emit_error(f"No log config for game {game!r}. Known: {known}")
+            return
+        if game_dir is None:
+            self._emit_error("Pass --game-dir to point at the game installation.")
+            return
+        entries = read_game_logs(game, game_dir)
+        if not entries:
+            self.console.print("[green]No errors found in game logs.[/green]")
+            return
+        summary = summarize_logs(entries)
+        self.console.print(f"[bold]Game log errors[/bold] ({game})")
+        self.console.print(f"  errors: {summary.get('error', 0)}  warnings: {summary.get('warning', 0)}")
+        for e in entries[:20]:
+            style = "red" if e.severity == "error" else "yellow"
+            self.console.print(f"  [{style}]{e.severity}[/{style}] {e.file}:{e.line_number}")
+            self.console.print(f"    {e.description}: {escape(e.text[:100])}")
+        if len(entries) > 20:
+            self.console.print(f"  ... and {len(entries) - 20} more")
+
+    def _cmd_troubleshoot(self, rest: str) -> None:
+        """Find the broken mod via log analysis and guided bisection.
+
+        /troubleshoot <dir> [--game-dir <path>]
+        """
+        parts = rest.split()
+        if not parts:
+            self.console.print("Usage: /troubleshoot <collection-dir> [--game-dir <path>]")
+            return
+        mods_dir = Path(parts[0])
+        game_dir = None
+        if "--game-dir" in parts:
+            idx = parts.index("--game-dir")
+            if idx + 1 < len(parts):
+                game_dir = Path(parts[idx + 1])
+        from .state import CollectionState
+        from .troubleshoot import (
+            analyze_logs,
+            next_split,
+            record_result,
+            start_bisection,
+        )
+        try:
+            state = CollectionState(mods_dir)
+            state.load()
+        except Exception as e:
+            self._emit_error(str(e))
+            return
+        mod_names = [m.name or m.filename for m in state.mods.values()]
+
+        # Layer 1: log analysis
+        if game_dir and state.game_domain:
+            findings = analyze_logs(state.game_domain, game_dir, mod_names)
+            high_conf = [f for f in findings if f.confidence == "high"]
+            if high_conf:
+                self.console.print("[bold]Found likely culprits in game logs:[/bold]")
+                for f in high_conf[:5]:
+                    self.console.print(f"  [red]![/red] {escape(f.mod_name)}: {escape(f.description)}")
+                return
+
+        # Layer 2: guided bisection
+        if len(mod_names) < 2:
+            self.console.print("Not enough mods to bisect.")
+            return
+        self.console.print(f"[bold]Guided bisection[/bold] ({len(mod_names)} mods)")
+        self.console.print("Test half your mods at a time. Launch the game and report.")
+        bs_state = start_bisection(mod_names)
+        while bs_state.remaining > 1:
+            half_a, _ = next_split(bs_state)
+            self.console.print(f"\n[bold]Test {bs_state.iterations + 1}[/bold] ({bs_state.remaining} candidates)")
+            self.console.print(f"  Deploy {len(half_a)} mods and launch the game.")
+            answer = input("  Still broken? [y/n] > ").strip().lower()
+            broken = answer in ("y", "yes", "")
+            culprit = record_result(bs_state, half_a, broken)
+            if culprit:
+                self.console.print(f"\n[red]Culprit found:[/red] {escape(culprit)}")
+                return
+        self.console.print(f"\n[red]Culprit found:[/red] {escape(bs_state.candidates[0])}")
+
     def _cmd_config(self, rest: str) -> None:
         """Show or change the collections root.
 
@@ -2120,6 +2253,9 @@ class _ShellSession:
         "/bug-report": _cmd_bug_report,
         "/launch": _cmd_launch,
         "/manual-group": _cmd_manual_group,
+        "/conflicts": _cmd_conflicts,
+        "/logs": _cmd_logs,
+        "/troubleshoot": _cmd_troubleshoot,
     }
 
 
