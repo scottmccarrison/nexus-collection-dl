@@ -1869,6 +1869,15 @@ def setup(
         console.print("[dim]No managed games detected from Steam.[/dim]")
 
     root = collections_root
+    if root is not None:
+        # A flag-passed root must be validated the same way as a prompt answer.
+        if root.exists() and not root.is_dir():
+            _fail(
+                ctx,
+                ValueError(f"{root} is not a directory. Pass a directory."),
+            )
+        if not root.exists():
+            root = _ensure_collections_root(root, create=True)
     if root is None:
         suggested = Path.home() / "nexus-collections"
         while True:
