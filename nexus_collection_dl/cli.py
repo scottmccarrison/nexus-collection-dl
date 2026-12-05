@@ -2236,6 +2236,97 @@ def logs_cmd(ctx: click.Context, game: str, game_dir: Path | None, json_flag: bo
         console.print(f"  ... and {len(entries) - 30} more")
 
 
+@main.command(name="troubleshoot")
+@click.argument("mods_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--game-dir", type=click.Path(path_type=Path), default=None,
+              help="Game installation directory for log analysis.")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def troubleshoot_cmd(ctx: click.Context, mods_dir: Path, game_dir: Path | None, json_flag: bool) -> None:
+    """Find the broken mod via log analysis and guided bisection.
+
+    First reads game logs for errors that name the culprit. If logs
+    don't identify it, runs a guided bisection: tests half the mods,
+    asks if the problem persists, narrows down.
+    """
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .state import CollectionState
+    from .troubleshoot import (
+        analyze_logs,
+        next_split,
+        record_result,
+        start_bisection,
+    )
+
+    try:
+        state = CollectionState(mods_dir)
+        state.load()
+    except Exception as e:
+        _fail(ctx, e)
+
+    mod_names = [m.name or m.filename for m in state.mods.values()]
+
+    # Layer 1: log analysis
+    findings = []
+    if game_dir and state.game_domain:
+        findings = analyze_logs(state.game_domain, Path(game_dir), mod_names)
+
+    high_conf = [f for f in findings if f.confidence == "high"]
+    if high_conf:
+        if _emit_result(ctx, {"findings": [
+            {"mod": f.mod_name, "description": f.description, "confidence": f.confidence}
+            for f in findings
+        ]}):
+            return
+        console.print("[bold]Found likely culprits in game logs:[/bold]")
+        for f in high_conf[:5]:
+            console.print(f"  [red]![/red] {f.mod_name}: {f.description}")
+            console.print(f"    {f.log_line[:100]}")
+        return
+
+    if _emit_result(ctx, {"findings": [
+        {"mod": f.mod_name, "description": f.description, "confidence": f.confidence}
+        for f in findings
+    ], "bisect_available": len(mod_names) >= 2}):
+        return
+
+    if findings:
+        console.print("[yellow]Log errors found but none clearly attributed:[/yellow]")
+        for f in findings[:5]:
+            console.print(f"  {f.description}: {f.log_line[:80]}")
+        console.print()
+
+    # Layer 2: guided bisection
+    if len(mod_names) < 2:
+        console.print("Not enough mods to bisect.")
+        return
+
+    console.print(f"[bold]Guided bisection[/bold] ({len(mod_names)} mods)")
+    console.print("We'll test half your mods at a time to find the culprit.")
+    console.print("After each test, launch the game and tell us if the problem persists.")
+    console.print()
+
+    state_bs = start_bisection(mod_names)
+    while state_bs.remaining > 1:
+        half_a, half_b = next_split(state_bs)
+        console.print(f"\n[bold]Test {state_bs.iterations + 1}[/bold] ({state_bs.remaining} candidates)")
+        console.print(f"  Deploying {len(half_a)} mods: {', '.join(half_a[:5])}{'...' if len(half_a) > 5 else ''}")
+        console.print(f"  (other half: {len(half_b)} mods)")
+        console.print()
+        console.print("  After launching the game, is the problem still there?")
+        answer = input("  [y=n still broken / n=fixed] > ").strip().lower()
+        broken = answer in ("y", "yes", "")
+        culprit = record_result(state_bs, half_a, broken)
+        if culprit:
+            console.print(f"\n[red]Culprit found:[/red] {culprit}")
+            console.print("Disable or update this mod.")
+            return
+
+    console.print(f"\n[red]Culprit found:[/red] {state_bs.candidates[0]}")
+    console.print("Disable or update this mod.")
+
+
 @main.command(name="shell")
 @click.argument(
     "root_dir",
