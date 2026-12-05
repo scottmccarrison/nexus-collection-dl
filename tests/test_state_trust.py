@@ -256,3 +256,70 @@ def test_cli_remove_refuses_without_an_answer(tmp_path, monkeypatch):
     )
     assert "100" in r.state_text if False else True
     assert (tmp_path / "a" / "one.esp").exists(), "deleted without an answer"
+
+
+# ---------------------------------------------------------------------------
+# 2. Remaining unvalidated fields
+# ---------------------------------------------------------------------------
+
+
+def test_load_rejects_a_string_where_position_is_an_int(tmp_path):
+    _write_raw_state(tmp_path, _base_state(position="not-a-number"))
+    state = CollectionState(tmp_path)
+    with pytest.raises(StateError):
+        state.load()
+
+
+def test_load_rejects_a_string_where_phase_is_an_int(tmp_path):
+    _write_raw_state(tmp_path, _base_state(phase="not-a-number"))
+    state = CollectionState(tmp_path)
+    with pytest.raises(StateError):
+        state.load()
+
+
+def test_load_rejects_a_string_where_requirements_is_a_list(tmp_path):
+    """`"req"` would make the dependent check do a substring test."""
+    _write_raw_state(tmp_path, _base_state(requirements="req"))
+    state = CollectionState(tmp_path)
+    with pytest.raises(StateError):
+        state.load()
+
+
+def test_load_rejects_a_string_where_fomod_picks_is_a_list(tmp_path):
+    """`list("ab") == ['a','b']` would create garbage picks."""
+    _write_raw_state(tmp_path, _base_state(fomod_picks="ab"))
+    state = CollectionState(tmp_path)
+    with pytest.raises(StateError):
+        state.load()
+
+
+def test_load_rejects_a_string_where_fomod_config_is_a_dict(tmp_path):
+    _write_raw_state(tmp_path, _base_state(fomod_config="not-a-dict"))
+    state = CollectionState(tmp_path)
+    with pytest.raises(StateError):
+        state.load()
+
+
+def test_load_rejects_xml_file_path_escape(tmp_path):
+    """`xml_file` must be contained in the collection directory."""
+    (tmp_path / "outside.xml").write_text("<xml/>")
+    state_payload = _base_state(
+        fomod_config={"xml_file": "../outside.xml"}
+    )
+    _write_raw_state(tmp_path, state_payload)
+    state = CollectionState(tmp_path)
+    with pytest.raises(StateError):
+        state.load()
+
+
+def test_load_rejects_absolute_xml_file_path(tmp_path):
+    """An absolute xml_file replaces the base and reads anywhere."""
+    external = tmp_path.parent / "external.xml"
+    external.write_text("<xml/>")
+    state_payload = _base_state(
+        fomod_config={"xml_file": str(external)}
+    )
+    _write_raw_state(tmp_path, state_payload)
+    state = CollectionState(tmp_path)
+    with pytest.raises(StateError):
+        state.load()

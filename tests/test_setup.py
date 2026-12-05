@@ -441,3 +441,21 @@ def test_setup_non_interactive_rejects_a_root_that_is_a_file(tmp_path, monkeypat
     assert r.exit_code != 0
     assert "not a directory" in r.output.lower()
     assert not UserConfig.load().is_configured()
+
+
+def test_setup_interactive_flag_rejects_non_directory(tmp_path, monkeypatch):
+    """Interactive setup must also validate a flag-passed --collections-root."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    not_a_dir = tmp_path / "notes.txt"
+    not_a_dir.write_text("hello")
+
+    r = CliRunner().invoke(
+        cli_module.main,
+        ["setup", "--collections-root", str(not_a_dir)],
+        input="n\n",  # decline any retry prompt
+    )
+    assert r.exit_code != 0 or "not a directory" in r.output.lower()
+    cfg = UserConfig.load()
+    assert cfg.collections_root != str(not_a_dir), (
+        f"should not have stored a file as collections_root: {cfg.collections_root}"
+    )
