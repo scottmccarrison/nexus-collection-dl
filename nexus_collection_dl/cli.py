@@ -2109,6 +2109,49 @@ def bug(ctx: click.Context, title: str, description: str) -> None:
         console.print(f"  {url}")
 
 
+@main.command(name="conflicts")
+@click.argument("mods_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def conflicts_cmd(ctx: click.Context, mods_dir: Path, json_flag: bool) -> None:
+    """Check for conflicts between mods in a collection.
+
+    Reports file overlaps (all games) and plugin record conflicts
+    (Bethesda). Run this to audit a collection before deploying.
+    """
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .conflicts import check_conflicts, format_report
+    from .state import CollectionState
+
+    try:
+        state = CollectionState(mods_dir)
+        state.load()
+    except Exception as e:
+        _fail(ctx, e)
+
+    report = check_conflicts(state.mods, mods_dir)
+
+    if _emit_result(ctx, {
+        "file_overlaps": [
+            {"path": o.path, "mods": o.mod_names, "winner": o.winning_mod}
+            for o in report.file_overlaps
+        ],
+        "plugin_conflicts": [
+            {"record": p.record_id, "type": p.record_type,
+             "plugins": p.plugin_names, "winner": p.winning_plugin}
+            for p in report.plugin_conflicts
+        ],
+        "total": report.total,
+    }):
+        return
+
+    if report.total == 0:
+        console.print("[green]No conflicts found.[/green]")
+    else:
+        console.print(format_report(report))
+
+
 @main.command(name="shell")
 @click.argument(
     "root_dir",
