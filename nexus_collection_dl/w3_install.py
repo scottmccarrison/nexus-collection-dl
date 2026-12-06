@@ -1,0 +1,410 @@
+"""Witcher 3 install-layer support: enable-state, script collisions, build match.
+
+Deploying files is not the same as a mod running on W3. The game keeps a
+separate enable flag, treats two mods that ship the same ``content/scripts``
+relative path as a merge conflict, and rejects ``precompiled.rsblob`` files
+built for a different runtime. This module is the read/write surface for
+those three facts so deploy and health can act on them instead of leaving
+the user with a game that boots and silently lacks mods.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+
+from .steam import STEAM_APP_IDS, find_proton_prefix
+
+# Documents/The Witcher 3 under a Proton prefix; the user directory name is
+# not always "steamuser" so callers pass the prefix and we look under users/.
+_DOCS_REL = Path("Documents") / "The Witcher 3" / "mods.settings"
+
+# precompiled.rsblob: u32 version, then length-prefixed short strings. The
+# build token is a 5+ digit run ("1090143") near the header.
+_RSBLOB_BUILD_RE = re.compile(rb"(?<![0-9])([0-9]{5,})(?![0-9])")
+
+
+def is_witcher3(game_domain: str) -> bool:
+    return game_domain.lower().replace("-", "").replace("_", "") in (
+        "witcher3",
+        "thewitcher3wildhunt",
+    )
+
+
+# ---------------------------------------------------------------------------
+# #239 - mods.settings enable-state
+# ---------------------------------------------------------------------------
+
+
+def mods_settings_path(prefix: Path | None = None, game_domain: str = "witcher3") -> Path | None:
+    """Locate the game's mods.settings.
+
+    Lives in the Proton prefix under ``users/*/Documents/The Witcher 3/``.
+    Returns None when no prefix or no Documents tree exists yet (the game
+    has never written one).
+    """
+    if prefix is None:
+        prefix = find_proton_prefix(game_domain)
+    if prefix is None:
+        return None
+    users = prefix / "drive_c" / "users"
+    if not users.is_dir():
+        return None
+    hits = sorted(users.glob(f"*/{_DOCS_REL.as_posix()}"))
+    if hits:
+        return hits[0]
+    # First boot: the directory may exist without the file.
+    dirs = sorted(users.glob("*/Documents/The Witcher 3"))
+    if dirs:
+        return dirs[0] / "mods.settings"
+    return None
+
+
+def read_mods_settings(path: Path) -> dict[str, bool]:
+    """Parse mods.settings into {section_key: enabled}.
+
+    Keys are stored lowercase; the game writes the mod folder name
+    lowercased (``modGFP_Full`` -> ``modgfp_full``). A section with no
+    Enabled line counts as enabled, matching the game's default.
+    """
+    if not path.is_file():
+        return {}
+    out: dict[str, bool] = {}
+    current: str | None = None
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(";"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            current = line[1:-1].strip().lower()
+            out.setdefault(current, True)
+            continue
+        if current and "=" in line:
+            key, _, val = line.partition("=")
+            if key.strip().lower() == "enabled":
+                out[current] = val.strip().lower() not in ("false", "0", "no")
+    return out
+
+
+def write_mods_settings(path: Path, settings: dict[str, bool]) -> None:
+    """Write mods.settings with CRLF endings, the format the game uses."""
+    lines: list[str] = []
+    for key, enabled in settings.items():
+        lines.append(f"[{key}]")
+        lines.append(f"Enabled={'true' if enabled else 'false'}")
+        lines.append("")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes("\r\n".join(lines).encode("ascii"))
+
+
+def mod_settings_key(dest_or_folder: str) -> str | None:
+    """Map a deploy dest or mod folder to the mods.settings section key.
+
+    ``Mods/modGFP_Full/content/x`` -> ``modgfp_full``.
+    ``modGFP_Full`` -> ``modgfp_full``.
+    Non-mod paths return None.
+    """
+    p = dest_or_folder.replace("\\", "/").strip("/")
+    if not p:
+        return None
+    parts = p.split("/")
+    if parts[0].lower() == "mods" and len(parts) >= 2:
+        folder = parts[1]
+    elif parts[0].lower() in ("dlc", "data"):
+        # dlc/ payload is not gated by mods.settings entries.
+        return None
+    else:
+        folder = parts[0]
+    if not folder.lower().startswith("mod"):
+        return None
+    return folder.lower()
+
+
+def deployed_mod_keys(dest_paths: Iterable[str]) -> set[str]:
+    keys: set[str] = set()
+    for dest in dest_paths:
+        key = mod_settings_key(dest)
+        if key:
+            keys.add(key)
+    return keys
+
+
+def ensure_mods_enabled(path: Path, keys: Iterable[str]) -> list[str]:
+    """Set Enabled=true for each key. Returns the keys that changed."""
+    wanted = {k.lower() for k in keys if k}
+    if not wanted:
+        return []
+    current = read_mods_settings(path)
+    changed = [k for k in sorted(wanted) if current.get(k) is not True]
+    for k in changed:
+        current[k] = True
+    if changed:
+        write_mods_settings(path, current)
+    return changed
+
+
+def deployed_but_disabled(settings: dict[str, bool], keys: Iterable[str]) -> list[str]:
+    return sorted(k for k in keys if k and settings.get(k) is False)
+
+
+# ---------------------------------------------------------------------------
+# #240 - script-relative collisions
+# ---------------------------------------------------------------------------
+
+
+def script_relative_id(dest: str) -> str | None:
+    """Identity the game sees for a script file.
+
+    ``Mods/modA/content/scripts/game/player/r4Player.ws`` and
+    ``mods/modB/content/scripts/game/player/r4Player.ws`` are the same
+    script (``game/player/r4Player.ws``) and conflict without a merge.
+    """
+    d = dest.replace("\\", "/")
+    marker = "/content/scripts/"
+    if marker in d:
+        return d.split(marker, 1)[1] or None
+    if d.startswith("content/scripts/"):
+        return d[len("content/scripts/") :] or None
+    return None
+
+
+def script_collisions(
+    contributed_by_mod: Mapping[str, Iterable[str]],
+) -> dict[str, list[str]]:
+    """Map script-relative id -> sorted mod names that ship it.
+
+    A id with more than one mod is a merge-required collision. File-overlap
+    detection cannot see these: the deploy dests differ (each mod has its
+    own folder) while the game treats them as one script.
+    """
+    owners: dict[str, set[str]] = {}
+    for name, dests in contributed_by_mod.items():
+        for dest in dests:
+            rel = script_relative_id(dest)
+            if rel:
+                owners.setdefault(rel, set()).add(name)
+    return {rel: sorted(names) for rel, names in owners.items() if len(names) > 1}
+
+
+# ---------------------------------------------------------------------------
+# #242 - precompiled.rsblob vs game build
+# ---------------------------------------------------------------------------
+
+
+def read_rsblob_build(path: Path) -> str | None:
+    """Extract the game-build token from a precompiled.rsblob header.
+
+    Observed shape: u32, then length-prefixed ASCII strings
+    (``x64``, ``1090143``). We want the trailing numeric token that is not
+    the architecture label.
+    """
+    try:
+        data = path.read_bytes()[:128]
+    except OSError:
+        return None
+    for m in _RSBLOB_BUILD_RE.finditer(data):
+        return m.group(1).decode("ascii")
+    return None
+
+
+def steam_buildid(game_domain: str, steam_root: Path | None = None) -> str | None:
+    """Steam's buildid for the installed game (from appmanifest_*.acf)."""
+    app_id = STEAM_APP_IDS.get(game_domain.lower())
+    if not app_id:
+        return None
+    from .steam import find_steam_root, parse_library_folders
+
+    root = steam_root if steam_root is not None else find_steam_root()
+    if root is None:
+        return None
+    for lib in parse_library_folders(root):
+        manifest = lib / "steamapps" / f"appmanifest_{app_id}.acf"
+        if not manifest.is_file():
+            continue
+        try:
+            text = manifest.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        m = re.search(r'"buildid"\s+"(\d+)"', text)
+        if m:
+            return m.group(1)
+    return None
+
+
+def save_buildid(prefix: Path | None = None, game_domain: str = "witcher3") -> str | None:
+    """Game build from the newest save metadata JSON, when one exists."""
+    if prefix is None:
+        prefix = find_proton_prefix(game_domain)
+    if prefix is None:
+        return None
+    saves: list[Path] = []
+    for user_dir in (prefix / "drive_c" / "users").glob("*"):
+        saves.extend((user_dir / "Documents" / "The Witcher 3" / "gamesaves").glob("*.json"))
+    if not saves:
+        return None
+    newest = max(saves, key=lambda p: p.stat().st_mtime)
+    try:
+        import json
+
+        data = json.loads(newest.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return None
+    meta = data.get("saveMetadata") or {}
+    build = str(meta.get("current buildID") or meta.get("currentBuildID") or "")
+    # "5.0.1145604  P4CL: ..." -> 1145604
+    m = re.search(r"\b(\d{6,})\b", build)
+    return m.group(1) if m else None
+
+
+def rsblob_build_mismatch(
+    blob_build: str | None,
+    game_build: str | None,
+) -> bool:
+    """True when both are known and they are not the same build family.
+
+    Exact string compare is right when both come from the same numbering
+    (Steam buildid vs blob token). A None on either side is unknown, not
+    a mismatch.
+    """
+    if not blob_build or not game_build:
+        return False
+    return blob_build != game_build
+
+
+# ---------------------------------------------------------------------------
+# Deploy / health integration
+# ---------------------------------------------------------------------------
+
+
+def post_deploy(
+    *,
+    prefix: Path | None,
+    dest_paths: Iterable[str],
+    contributed_by_mod: dict[str, list[str]] | None = None,
+    game_domain: str = "witcher3",
+) -> list[str]:
+    """W3 install-layer follow-through after files are on disk.
+
+    Enables every deployed mod in mods.settings and returns warnings for
+    the gaps that would otherwise fail silently in game:
+    - script-relative collisions (need Script Merger)
+    - precompiled.rsblob built for a different game run
+    """
+    warnings: list[str] = []
+    dests = list(dest_paths)
+    keys = deployed_mod_keys(dests)
+
+    settings_path = mods_settings_path(prefix=prefix, game_domain=game_domain)
+    if settings_path is not None and keys:
+        try:
+            changed = ensure_mods_enabled(settings_path, keys)
+        except OSError as e:
+            from .errmsg import exception_reason
+            warnings.append(
+                "could not write mods.settings "
+                f"({exception_reason(e)})"
+            )
+            changed = []
+        if changed:
+            warnings.append(
+                f"enabled {len(changed)} mod(s) in mods.settings "
+                f"({', '.join(changed[:5])}{'...' if len(changed) > 5 else ''})"
+            )
+    elif keys and settings_path is None:
+        warnings.append(
+            "could not find mods.settings; W3 mods may start disabled. "
+            "Check Options > Mods in game."
+        )
+
+    if contributed_by_mod:
+        for rel, names in sorted(script_collisions(contributed_by_mod).items()):
+            joined = ", ".join(names)
+            warnings.append(
+                f"script conflict on {rel}: {joined}. "
+                "Run Script Merger (WitcherScriptMerger.exe) or these mods "
+                "will be disabled at start-up."
+            )
+
+    return warnings
+
+
+def health_findings(
+    *,
+    prefix: Path | None,
+    staging_by_mod: dict[str, Path] | None = None,
+    dest_by_mod: dict[str, list[str]] | None = None,
+    game_domain: str = "witcher3",
+) -> list[tuple[str, str, str]]:
+    """Return (status, label, detail) W3 findings for health.
+
+    status is OK / WARN / ERROR. Deployed-but-disabled is WARN (the game
+    turned a mod off). Script collisions are WARN. Blob mismatch is WARN.
+    """
+    findings: list[tuple[str, str, str]] = []
+    dest_by_mod = dest_by_mod or {}
+    dests = [d for ds in dest_by_mod.values() for d in ds]
+    keys = deployed_mod_keys(dests)
+
+    settings_path = mods_settings_path(prefix=prefix, game_domain=game_domain)
+    if settings_path is not None:
+        settings = read_mods_settings(settings_path)
+        for key in deployed_but_disabled(settings, keys):
+            findings.append(
+                (
+                    "WARN",
+                    "W3 mod disabled",
+                    (
+                        f"{key} is deployed but Enabled=false in mods.settings "
+                        "(the game turned it off)"
+                    ),
+                )
+            )
+    elif keys:
+        findings.append(
+            (
+                "WARN",
+                "W3 mods.settings",
+                "not found; cannot verify which mods the game has enabled",
+            )
+        )
+
+    for rel, names in sorted(script_collisions(dest_by_mod).items()):
+        findings.append(
+            (
+                "WARN",
+                "W3 script conflict",
+                f"{rel} shipped by {', '.join(names)}; run Script Merger",
+            )
+        )
+
+    game_build = steam_buildid(game_domain) or save_buildid(prefix=prefix, game_domain=game_domain)
+    if staging_by_mod:
+        for mod_name, staging in staging_by_mod.items():
+            for blob in Path(staging).rglob("precompiled.rsblob"):
+                blob_build = read_rsblob_build(blob)
+                if rsblob_build_mismatch(blob_build, game_build):
+                    findings.append(
+                        (
+                            "WARN",
+                            "W3 precompiled scripts",
+                            (
+                                f"{mod_name} compiled for build {blob_build}; "
+                                f"game is {game_build}"
+                            ),
+                        )
+                    )
+                elif blob_build:
+                    findings.append(
+                        (
+                            "OK",
+                            "W3 precompiled scripts",
+                            f"{mod_name} build {blob_build}",
+                        )
+                    )
+                break
+    return findings

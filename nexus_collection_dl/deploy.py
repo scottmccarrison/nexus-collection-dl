@@ -103,6 +103,11 @@ SKIP_PATTERNS = {
 SKIP_EXTENSIONS = {".txt", ".md", ".jpg", ".jpeg", ".png", ".gif", ".pdf", ".log",
                    ".url", ".lnk", ".json"}
 
+# .NET app companions: Foo.exe is dead in the water without these, and
+# SKIP_EXTENSIONS would otherwise eat the .json ones (WitcherScriptMerger
+# shipped without them and could not start).
+_DOTNET_APP_COMPANIONS = (".runtimeconfig.json", ".deps.json")
+
 # Starfield/Skyrim/Fallout INI settings for mod support
 GAME_INI_SETTINGS: dict[str, dict[str, Any]] = {
     "starfield": {
@@ -279,15 +284,19 @@ def classify_file(rel_path: Path, game_domain: str) -> tuple[str, Path] | None:
     suffix_lower = rel_path.suffix.lower()
     lower_parts = [p.lower() for p in parts]
 
+    # .NET companions ride with the exe even though they look like junk .json
+    dotnet_companion = name_lower.endswith(_DOTNET_APP_COMPANIONS)
+
     # Skip metadata/docs/junk
-    if name_lower in {p.lower() for p in SKIP_PATTERNS}:
-        return None
-    if name_lower.startswith("readme"):
-        return None
-    if name_lower.startswith(("license", "licence")):
-        return None
-    if suffix_lower in SKIP_EXTENSIONS and suffix_lower not in BETHESDA_EXTENSIONS:
-        return None
+    if not dotnet_companion:
+        if name_lower in {p.lower() for p in SKIP_PATTERNS}:
+            return None
+        if name_lower.startswith("readme"):
+            return None
+        if name_lower.startswith(("license", "licence")):
+            return None
+        if suffix_lower in SKIP_EXTENSIONS and suffix_lower not in BETHESDA_EXTENSIONS:
+            return None
     if any(p.lower() in SKIP_PATTERNS for p in parts):
         return None
     # Skip Mac OS metadata folders
