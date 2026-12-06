@@ -2949,18 +2949,48 @@ class ModManagerService:
                 "thewitcher3wildhunt",
             ):
                 from .w3_install import post_deploy as w3_post_deploy
+                from .w3_merge import MERGED_MOD_NAME, merge_plan_scripts
 
                 dests = [getattr(f, "dest", str(f)) for f in result.deployed]
                 contributed = {
                     (m.name or str(fid)): list(m.contributed_files or [])
                     for fid, m in state.mods.items()
                 }
-                deploy_warnings = list(deploy_warnings) + w3_post_deploy(
+                file_pairs = [
+                    (Path(getattr(f, "src", "")), str(getattr(f, "dest", "")))
+                    for f in result.deployed
+                    if getattr(f, "kind", "mod") == "mod"
+                ]
+                merge_report, merged_written = merge_plan_scripts(
+                    vanilla_root=Path(game_dir) / "content" / "content0",
+                    file_pairs=file_pairs,
+                    mods_dir=Path(game_dir) / "Mods",
+                )
+                merged_ids = {o.script_id for o in merge_report.clean}
+                w3_warnings = w3_post_deploy(
                     prefix=prefix,
                     dest_paths=dests,
                     contributed_by_mod=contributed,
                     game_domain=game_domain or "witcher3",
+                    merged_script_ids=merged_ids,
                 )
+                if merged_written:
+                    w3_warnings.insert(
+                        0,
+                        f"merged {len(merged_written)} script conflict(s) into "
+                        f"Mods/{MERGED_MOD_NAME} (loads first; combined copies "
+                        "replace the per-mod ones)",
+                    )
+                for o in merge_report.conflicts:
+                    w3_warnings.append(
+                        f"script merge conflict left unmerged on {o.script_id} "
+                        f"({', '.join(o.mod_names)}); run Script Merger for this file"
+                    )
+                for o in merge_report.errors:
+                    w3_warnings.append(
+                        f"script merge failed on {o.script_id}: {o.error}"
+                    )
+                deploy_warnings = list(deploy_warnings) + w3_warnings
 
             has_sfse = any("sfse_loader" in str(f.dest).lower() for f in result.deployed)
 

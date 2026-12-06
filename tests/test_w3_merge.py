@@ -1,0 +1,160 @@
+"""W3 script merge: diff3 3-way merge into a first-sorting meta-mod."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import pytest
+
+from nexus_collection_dl.w3_merge import (
+    MERGED_MOD_NAME,
+    merge_collisions,
+    merge_script_set,
+    write_merged_mod,
+)
+
+pytestmark = pytest.mark.skipif(
+    shutil.which("diff3") is None, reason="needs GNU diff3"
+)
+
+
+def _write(path: Path, text: str | bytes) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(text, bytes):
+        path.write_bytes(text)
+    else:
+        path.write_bytes(text.encode("utf-8"))
+    return path
+
+
+BASE = """function Hello() {
+    // vanilla head
+    var x : int;
+    x = 1;
+    // vanilla tail
+    var y : int;
+}
+"""
+
+
+def test_merge_combines_disjoint_edits(tmp_path: Path):
+    """Edits in different regions merge clean; both survive."""
+    vanilla = _write(tmp_path / "vanilla" / "a.ws", BASE)
+    mod_a = _write(
+        tmp_path / "a" / "content" / "a.ws",
+        BASE.replace("    // vanilla head", "    // mod A head"),
+    )
+    mod_b = _write(
+        tmp_path / "b" / "content" / "a.ws",
+        BASE.replace("    // vanilla tail", "    // mod B tail"),
+    )
+    out = merge_script_set(
+        vanilla=vanilla,
+        mod_versions={"A": mod_a, "B": mod_b},
+        script_id="a.ws",
+        workdir=tmp_path,
+    )
+    assert out.error is None
+    assert out.conflict is False
+    assert out.merged_text is not None
+    assert "// mod A head" in out.merged_text
+    assert "// mod B tail" in out.merged_text
+    assert "<<<<<<<" not in out.merged_text
+
+
+def test_merge_reports_conflict_when_same_region(tmp_path: Path):
+    vanilla = _write(tmp_path / "vanilla" / "a.ws", BASE)
+    mod_a = _write(tmp_path / "a" / "content" / "a.ws", BASE.replace("x = 1;", "x = 111;"))
+    mod_b = _write(tmp_path / "b" / "content" / "a.ws", BASE.replace("x = 1;", "x = 222;"))
+    out = merge_script_set(
+        vanilla=vanilla,
+        mod_versions={"A": mod_a, "B": mod_b},
+        script_id="a.ws",
+        workdir=tmp_path,
+    )
+    assert out.conflict is True
+    assert out.merged_text is not None
+
+
+def test_write_merged_mod_skips_conflicts_and_matches_vanilla_encoding(tmp_path: Path):
+    """5.02 vanilla is no-BOM; merged output must not be UTF-16.
+
+    Decision from evidence: write UTF-8 without BOM and CRLF, the shape
+    of every vanilla script we measured on the remaster.
+    """
+    vanilla_root = tmp_path / "content0"
+    _write(vanilla_root / "scripts" / "game" / "a.ws", BASE.replace("\n", "\r\n"))
+    _write(
+        tmp_path / "Mods" / "modA" / "content" / "scripts" / "game" / "a.ws",
+        BASE.replace("    // vanilla head", "    // A-only head").replace("\n", "\r\n"),
+    )
+    _write(
+        tmp_path / "Mods" / "modB" / "content" / "scripts" / "game" / "a.ws",
+        BASE.replace("    // vanilla tail", "    // B-only tail").replace("\n", "\r\n"),
+    )
+    # a second script that will conflict
+    _write(vanilla_root / "scripts" / "game" / "c.ws", BASE.replace("x = 1;", "x = 0;"))
+    _write(
+        tmp_path / "Mods" / "modA" / "content" / "scripts" / "game" / "c.ws",
+        BASE.replace("x = 1;", "x = 111;"),
+    )
+    _write(
+        tmp_path / "Mods" / "modB" / "content" / "scripts" / "game" / "c.ws",
+        BASE.replace("x = 1;", "x = 222;"),
+    )
+
+    report = merge_collisions(
+        vanilla_root=vanilla_root,
+        contributed_by_mod={
+            "modA": [
+                "Mods/modA/content/scripts/game/a.ws",
+                "Mods/modA/content/scripts/game/c.ws",
+            ],
+            "modB": [
+                "Mods/modB/content/scripts/game/a.ws",
+                "Mods/modB/content/scripts/game/c.ws",
+            ],
+        },
+        staging_roots={
+            "modA": tmp_path / "Mods" / "modA",
+            "modB": tmp_path / "Mods" / "modB",
+        },
+    )
+    assert len(report.clean) == 1, report.outcomes
+    assert len(report.conflicts) == 1
+    assert report.clean[0].script_id == "scripts/game/a.ws"
+
+    dest_root = tmp_path / "game" / "Mods"
+    written = write_merged_mod(report, vanilla_root=vanilla_root, dest_root=dest_root)
+    assert len(written) == 1
+    dest = dest_root / MERGED_MOD_NAME / "content" / "scripts" / "game" / "a.ws"
+    assert dest in written
+    data = dest.read_bytes()
+    assert not data.startswith(b"\xff\xfe")
+    assert not data.startswith(b"\xfe\xff")
+    assert not data.startswith(b"\xef\xbb\xbf")
+    text = data.decode("utf-8")
+    assert "// A-only head" in text
+    assert "// B-only tail" in text
+    assert "\r\n" in text
+    # conflict was not written
+    assert not (dest_root / MERGED_MOD_NAME / "content" / "scripts" / "game" / "c.ws").exists()
+
+
+def test_merge_collisions_ignores_non_scripts_and_singles(tmp_path: Path):
+    vanilla_root = tmp_path / "content0"
+    _write(vanilla_root / "scripts" / "game" / "a.ws", BASE)
+    _write(tmp_path / "Mods" / "modA" / "content" / "scripts" / "game" / "a.ws", BASE + "// A")
+    _write(tmp_path / "Mods" / "modA" / "content" / "blob0.bundle", b"POTATO70")
+    report = merge_collisions(
+        vanilla_root=vanilla_root,
+        contributed_by_mod={
+            "modA": [
+                "Mods/modA/content/scripts/game/a.ws",
+                "Mods/modA/content/blob0.bundle",
+            ]
+        },
+        staging_roots={"modA": tmp_path / "Mods" / "modA"},
+    )
+    assert report.outcomes == []

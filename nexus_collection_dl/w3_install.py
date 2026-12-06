@@ -299,17 +299,22 @@ def post_deploy(
     dest_paths: Iterable[str],
     contributed_by_mod: dict[str, list[str]] | None = None,
     game_domain: str = "witcher3",
+    merged_script_ids: Iterable[str] | None = None,
 ) -> list[str]:
     """W3 install-layer follow-through after files are on disk.
 
     Enables every deployed mod in mods.settings and returns warnings for
     the gaps that would otherwise fail silently in game:
-    - script-relative collisions (need Script Merger)
+    - script-relative collisions still unmerged (need Script Merger)
     - precompiled.rsblob built for a different game run
+
+    ``merged_script_ids`` are collision keys the deploy merge already
+    resolved; those must not be reported as "run Script Merger".
     """
     warnings: list[str] = []
     dests = list(dest_paths)
     keys = deployed_mod_keys(dests)
+    merged = {s.lower() for s in (merged_script_ids or [])}
 
     settings_path = mods_settings_path(prefix=prefix, game_domain=game_domain)
     if settings_path is not None and keys:
@@ -335,6 +340,8 @@ def post_deploy(
 
     if contributed_by_mod:
         for rel, names in sorted(script_collisions(contributed_by_mod).items()):
+            if rel.lower() in merged:
+                continue
             joined = ", ".join(names)
             warnings.append(
                 f"script conflict on {rel}: {joined}. "
