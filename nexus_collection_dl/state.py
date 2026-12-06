@@ -35,6 +35,26 @@ def _is_safe_relative(rel: str) -> bool:
     return not p.is_absolute() and ".." not in p.parts
 
 
+def _coerce_requirement_ids(value: object) -> list[int] | None:
+    """Requirement mod_ids as ints, tolerating digit strings in state.
+
+    GraphQL serializes ID fields as strings, so state written from the
+    collection query can hold "12997" where readers want 12997. Digit
+    strings are coerced; anything unparseable is dropped rather than
+    failing the load, matching the best-effort requirement lookups in
+    api.py.
+    """
+    if not isinstance(value, list):
+        return None
+    out: list[int] = []
+    for item in value:
+        try:
+            out.append(int(item))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 class StateError(Exception):
     """Raised when state file operations fail."""
 
@@ -220,7 +240,7 @@ class ModState:
             optional=data.get("optional", False),
             position=data.get("position", 0),
             phase=data.get("phase", 0),
-            requirements=data.get("requirements"),
+            requirements=_coerce_requirement_ids(data.get("requirements")),
             manual=data.get("manual", False),
             download_status=data.get("download_status", "downloaded"),
             browser_url=data.get("browser_url", ""),

@@ -510,13 +510,23 @@ class NexusAPI:
                 continue
             seen_file_ids.add(file_id)
 
-            # Extract mod requirements
+            # Extract mod requirements. GraphQL serializes ID fields as
+            # strings, so modId arrives as "12997"; state validation wants
+            # ints (get_mod_requirements and _requirements_from_mod_info
+            # already coerce, this write path must too).
             req_nodes = (
                 mod_info.get("modRequirements", {})
                 .get("nexusRequirements", {})
                 .get("nodes", [])
             )
-            requirements = [node["modId"] for node in req_nodes]
+            requirements: list[int] = []
+            for node in req_nodes:
+                if not (isinstance(node, dict) and "modId" in node):
+                    continue
+                try:
+                    requirements.append(int(node["modId"]))
+                except (TypeError, ValueError):
+                    continue
 
             mods.append(
                 {
