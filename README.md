@@ -46,6 +46,25 @@ Or just run `nexus-dl` after setup to open the interactive shell.
 
 Every command takes `--help` for its options. Add `--json` before any command for machine-readable output.
 
+## Witcher 3 notes
+
+W3 modding has a few rules that are not obvious from the Nexus page.
+
+**Game generation.** Mods are tagged for Classic (1.32), Next-Gen (4.x), or Remastered (5.x). On a Remastered install, prefer Remastered-tagged collections. Classic mods often fail to compile or merge cleanly against 5.x scripts; nexus-dl will warn and leave those files unmerged rather than ship a broken merge.
+
+**Script conflicts.** If two mods replace the same game script, deploy merges them into `Mods/mod0000_nexusdl_merged`. Check `nexus-dl health` - it reports which conflicts are merged and which still need Script Merger.
+
+**ASI loader mods.** Some mods (first person, certain utilities) use a proxy DLL (`winmm.dll` next to `*.asi`). On Proton the game will load Wine's builtin DLL instead unless you override it:
+
+```bash
+# Steam launch options
+WINEDLLOVERRIDES="winmm=n,b" %command%
+```
+
+or set `winmm` = `native,builtin` in the prefix's `HKCU\Software\Wine\DllOverrides`. Without that, those mods are silently inactive.
+
+**Mods the game turns off.** If the game rejects a mod (Mod Verification dialog), deploy leaves it disabled on later runs and says so. Retry with `nexus-dl deploy <dir> --force-enable <mod>` or Options > Mods in game.
+
 ## Installation
 
 Python 3.10+ required.

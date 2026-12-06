@@ -236,3 +236,61 @@ def test_classify_keeps_dotnet_app_companions(tmp_path: Path):
     assert "WitcherScriptMerger.exe" in dests
     assert "WitcherScriptMerger.dll" in dests
     assert "readme.txt" not in dests
+
+
+def test_health_reports_merged_scripts_as_ok(tmp_path: Path):
+    """Do not tell the user to run Script Merger for files we already merged."""
+    from nexus_collection_dl.w3_install import health_findings
+
+    game_dir = tmp_path / "game"
+    merged = (
+        game_dir
+        / "Mods"
+        / "mod0000_nexusdl_merged"
+        / "content"
+        / "scripts"
+        / "game"
+        / "player"
+        / "r4Player.ws"
+    )
+    merged.parent.mkdir(parents=True)
+    merged.write_text("// merged")
+
+    dest_by_mod = {
+        "modA": ["Mods/modA/content/scripts/game/player/r4Player.ws"],
+        "modB": ["Mods/modB/content/scripts/game/player/r4Player.ws"],
+    }
+    findings = health_findings(
+        prefix=None,
+        dest_by_mod=dest_by_mod,
+        game_dir=game_dir,
+    )
+    merged_f = [f for f in findings if f[1] == "W3 script conflict merged"]
+    warn_f = [f for f in findings if f[1] == "W3 script conflict"]
+    assert len(merged_f) == 1
+    assert merged_f[0][0] == "OK"
+    assert warn_f == []
+
+
+def test_health_warns_unmerged_script_conflicts(tmp_path: Path):
+    from nexus_collection_dl.w3_install import health_findings
+
+    dest_by_mod = {
+        "modA": ["Mods/modA/content/scripts/game/player/r4Player.ws"],
+        "modB": ["Mods/modB/content/scripts/game/player/r4Player.ws"],
+    }
+    findings = health_findings(
+        prefix=None, dest_by_mod=dest_by_mod, game_dir=tmp_path / "game"
+    )
+    assert any(
+        f[0] == "WARN" and "not merged" in f[2] for f in findings
+    ), findings
+
+
+def test_health_does_not_flag_rsblob_build_tokens():
+    """Three blob tokens load on one install; token != predictive."""
+    from nexus_collection_dl.w3_install import health_findings
+
+    findings = health_findings(prefix=None, dest_by_mod={}, staging_by_mod={})
+    assert not any("precompiled" in f[1].lower() for f in findings)
+    assert not any("build" in f[2].lower() and "compiled" in f[2].lower() for f in findings)

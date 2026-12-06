@@ -397,11 +397,17 @@ def health_findings(
     staging_by_mod: dict[str, Path] | None = None,
     dest_by_mod: dict[str, list[str]] | None = None,
     game_domain: str = "witcher3",
+    game_dir: Path | None = None,
 ) -> list[tuple[str, str, str]]:
     """Return (status, label, detail) W3 findings for health.
 
-    status is OK / WARN / ERROR. Deployed-but-disabled is WARN (the game
-    turned a mod off). Script collisions are WARN. Blob mismatch is WARN.
+    Deployed-but-disabled is WARN (the game turned a mod off). Script
+    collisions are WARN only when deploy did not merge them; a merged copy
+    in ``mod0000_nexusdl_merged`` is OK.
+
+    precompiled.rsblob build tokens are not reported as mismatches:
+    three different tokens load fine on the same install (2026-12-06).
+    The game's Enabled=false flag is the real signal.
     """
     findings: list[tuple[str, str, str]] = []
     dest_by_mod = dest_by_mod or {}
@@ -431,38 +437,45 @@ def health_findings(
             )
         )
 
-    for rel, names in sorted(script_collisions(dest_by_mod).items()):
-        findings.append(
-            (
-                "WARN",
-                "W3 script conflict",
-                f"{rel} shipped by {', '.join(names)}; run Script Merger",
-            )
-        )
+    from .w3_merge import MERGED_MOD_NAME
 
-    game_build = steam_buildid(game_domain) or save_buildid(prefix=prefix, game_domain=game_domain)
-    if staging_by_mod:
-        for mod_name, staging in staging_by_mod.items():
-            for blob in Path(staging).rglob("precompiled.rsblob"):
-                blob_build = read_rsblob_build(blob)
-                if rsblob_build_mismatch(blob_build, game_build):
-                    findings.append(
-                        (
-                            "WARN",
-                            "W3 precompiled scripts",
-                            (
-                                f"{mod_name} compiled for build {blob_build}; "
-                                f"game is {game_build}"
-                            ),
-                        )
-                    )
-                elif blob_build:
-                    findings.append(
-                        (
-                            "OK",
-                            "W3 precompiled scripts",
-                            f"{mod_name} build {blob_build}",
-                        )
-                    )
-                break
+    merged_root = None
+    if game_dir is not None:
+        candidate = Path(game_dir) / "Mods" / MERGED_MOD_NAME
+        if candidate.is_dir():
+            merged_root = candidate
+
+    for rel, names in sorted(script_collisions(dest_by_mod).items()):
+        merged_here = False
+        if merged_root is not None:
+            for cand in (
+                merged_root / "content" / rel,
+                merged_root / "content" / "scripts" / rel,
+            ):
+                if cand.is_file():
+                    merged_here = True
+                    break
+        if merged_here:
+            findings.append(
+                (
+                    "OK",
+                    "W3 script conflict merged",
+                    (
+                        f"{rel} from {', '.join(names)} "
+                        f"(combined copy in {MERGED_MOD_NAME})"
+                    ),
+                )
+            )
+        else:
+            findings.append(
+                (
+                    "WARN",
+                    "W3 script conflict",
+                    (
+                        f"{rel} shipped by {', '.join(names)} and not merged; "
+                        "run Script Merger or those mods will be disabled "
+                        "at start-up"
+                    ),
+                )
+            )
     return findings

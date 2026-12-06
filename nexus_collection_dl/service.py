@@ -4993,6 +4993,7 @@ def _health_w3_loadout(scan: CollectionScan) -> list[HealthCheck]:
             staging_by_mod=staging_by_mod,
             dest_by_mod=dest_by_mod,
             game_domain=state.game_domain or "witcher3",
+            game_dir=Path(state.game_dir) if state.game_dir else None,
         )
         if not findings:
             checks.append(
@@ -5000,12 +5001,15 @@ def _health_w3_loadout(scan: CollectionScan) -> list[HealthCheck]:
             )
             continue
         for status, label, detail in findings:
+            remedy = None
+            if status == "WARN" and "not merged" in detail:
+                remedy = "Run Script Merger or redeploy so nexus-dl can merge these"
             checks.append(
                 HealthCheck(
                     "W3 install",
                     status,
                     f"{coll.name}: {detail}",
-                    remedy="Run Script Merger" if "Script" in detail or "script" in label else None,
+                    remedy=remedy,
                 )
             )
     return checks
