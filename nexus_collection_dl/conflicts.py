@@ -37,15 +37,33 @@ class PluginConflict:
 
 
 @dataclass
+class ScriptCollision:
+    """Two mods ship the same game-script identity (W3 merge-required).
+
+    Deploy dests differ (each mod has its own folder) so file-overlap
+    detection cannot see these. The game treats them as one script and
+    disables the mods at start-up unless Script Merger combines them.
+    """
+
+    script_id: str
+    mod_names: list[str]
+
+
+@dataclass
 class ConflictReport:
     """All conflicts found in a mod set."""
 
     file_overlaps: list[FileOverlap] = field(default_factory=list)
     plugin_conflicts: list[PluginConflict] = field(default_factory=list)
+    script_collisions: list[ScriptCollision] = field(default_factory=list)
 
     @property
     def total(self) -> int:
-        return len(self.file_overlaps) + len(self.plugin_conflicts)
+        return (
+            len(self.file_overlaps)
+            + len(self.plugin_conflicts)
+            + len(self.script_collisions)
+        )
 
 
 def detect_file_overlaps(mods: dict[Any, Any]) -> list[FileOverlap]:
@@ -160,6 +178,24 @@ def _parse_plugin_records(plugin_path: Path) -> list[tuple[str, int]]:
     return records
 
 
+def detect_script_collisions(mods: dict[Any, Any]) -> list[ScriptCollision]:
+    """Find W3 script-relative collisions (same content/scripts/<rel>).
+
+    #240: two mods replacing ``game/player/r4Player.ws`` under different
+    mod folders are a merge conflict even though their deploy dests differ.
+    """
+    from .w3_install import script_collisions
+
+    contributed = {}
+    for mod in mods.values():
+        name = getattr(mod, "name", "") or getattr(mod, "filename", "unknown")
+        contributed[name] = list(getattr(mod, "contributed_files", []) or [])
+    return [
+        ScriptCollision(script_id=rel, mod_names=names)
+        for rel, names in sorted(script_collisions(contributed).items())
+    ]
+
+
 def check_conflicts(mods: dict[Any, Any], mods_dir: Path) -> ConflictReport:
     """Run all conflict checks on a mod set. The reusable entry point.
 
@@ -169,6 +205,7 @@ def check_conflicts(mods: dict[Any, Any], mods_dir: Path) -> ConflictReport:
     return ConflictReport(
         file_overlaps=detect_file_overlaps(mods),
         plugin_conflicts=detect_plugin_conflicts(mods, mods_dir),
+        script_collisions=detect_script_collisions(mods),
     )
 
 
@@ -195,6 +232,21 @@ def format_report(report: ConflictReport) -> str:
         lines.append(
             "  Note: deploy order may differ from mod position."
             " When two mods reference the same file, no overwrite occurs."
+        )
+
+    if report.script_collisions:
+        lines.append(
+            f"Script merge required ({len(report.script_collisions)}) "
+            "(W3: same game script shipped by multiple mods)"
+        )
+        for sc in report.script_collisions[:20]:
+            lines.append(f"  {sc.script_id}")
+            lines.append(f"    provided by: {', '.join(sc.mod_names)}")
+        if len(report.script_collisions) > 20:
+            lines.append(f"  ... and {len(report.script_collisions) - 20} more")
+        lines.append(
+            "  These mods will be disabled at start-up until you run "
+            "Script Merger (WitcherScriptMerger.exe)."
         )
 
     if report.plugin_conflicts:

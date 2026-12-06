@@ -2940,6 +2940,28 @@ class ModManagerService:
                 # dangling intents stay recoverable on the next run.
                 journal.clear()
 
+            # W3 install-layer: deploy writes files; the game keeps its own
+            # enable flag, treats same-path scripts as merge conflicts, and
+            # rejects precompiled blobs for other builds. Handle those here
+            # so a clean deploy is not a silently incomplete install.
+            if game_domain and game_domain.lower().replace("-", "").replace("_", "") in (
+                "witcher3",
+                "thewitcher3wildhunt",
+            ):
+                from .w3_install import post_deploy as w3_post_deploy
+
+                dests = [getattr(f, "dest", str(f)) for f in result.deployed]
+                contributed = {
+                    (m.name or str(fid)): list(m.contributed_files or [])
+                    for fid, m in state.mods.items()
+                }
+                deploy_warnings = list(deploy_warnings) + w3_post_deploy(
+                    prefix=prefix,
+                    dest_paths=dests,
+                    contributed_by_mod=contributed,
+                    game_domain=game_domain or "witcher3",
+                )
+
             has_sfse = any("sfse_loader" in str(f.dest).lower() for f in result.deployed)
 
             progress("done", 1.0, f"Deployed {len(result.deployed)} files")
@@ -4898,6 +4920,65 @@ def _health_user_config() -> list[HealthCheck]:
     ]
 
 
+def _health_w3_loadout(scan: CollectionScan) -> list[HealthCheck]:
+    """W3 enable-state, script collisions, and precompiled-blob builds.
+
+    Deployed files are not the same as running mods on Witcher 3. This
+    surfaces what the game will silently disable at start-up (#239, #240,
+    #242).
+    """
+    from .w3_install import health_findings, is_witcher3
+
+    w3 = [c for c in scan.collections if is_witcher3(c.game_domain or "")]
+    if not w3:
+        return [HealthCheck("W3 install", "OK", "no Witcher 3 collections")]
+
+    checks: list[HealthCheck] = []
+    for coll in w3:
+        try:
+            state = CollectionState(coll.path)
+            state.load()
+        except Exception as e:
+            checks.append(
+                HealthCheck(
+                    "W3 install",
+                    "ERROR",
+                    f"{coll.name}: could not read state ({type(e).__name__})",
+                )
+            )
+            continue
+        dest_by_mod = {
+            (m.name or str(fid)): [
+                (f if isinstance(f, str) else f.get("dest", ""))
+                for f in (m.contributed_files or [])
+            ]
+            for fid, m in state.mods.items()
+        }
+        prefix = find_proton_prefix(state.game_domain or "witcher3")
+        staging_by_mod = {coll.name: coll.path}
+        findings = health_findings(
+            prefix=prefix,
+            staging_by_mod=staging_by_mod,
+            dest_by_mod=dest_by_mod,
+            game_domain=state.game_domain or "witcher3",
+        )
+        if not findings:
+            checks.append(
+                HealthCheck("W3 install", "OK", f"{coll.name}: no install-layer findings")
+            )
+            continue
+        for status, label, detail in findings:
+            checks.append(
+                HealthCheck(
+                    "W3 install",
+                    status,
+                    f"{coll.name}: {detail}",
+                    remedy="Run Script Merger" if "Script" in detail or "script" in label else None,
+                )
+            )
+    return checks
+
+
 def collect_health(
     root: Path,
     *,
@@ -4937,6 +5018,7 @@ def collect_health(
         ("Desktop tools", lambda: _health_capabilities(probes)),
         ("State files", lambda: _health_state_files(scan)),
         ("State locks", lambda: _health_locks(probes, scan)),
+        ("W3 install", lambda: _health_w3_loadout(scan)),
     ):
         checks.extend(guarded(label, fn))
     return checks
