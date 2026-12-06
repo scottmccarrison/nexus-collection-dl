@@ -263,6 +263,21 @@ def _is_bg3_game(game_domain: str) -> bool:
     return game_domain.lower() in ("baldursgate3", "baldurs_gate_3", "bg3")
 
 
+def _is_vanilla_content0(rel_path: Path) -> bool:
+    """True for paths that would overwrite the game's own content0 tree.
+
+    ``content/content0/...`` is the vanilla script/content tree. A few
+    old-school patch mods ship replacements there; deploying them
+    corrupts the install (Classic scripts over Remastered ones).
+    """
+    parts = [p.lower() for p in rel_path.parts]
+    if not parts:
+        return False
+    if parts[0] == "content" and len(parts) > 1 and parts[1] == "content0":
+        return True
+    return parts[0] == "content0"
+
+
 def classify_file(rel_path: Path, game_domain: str) -> tuple[str, Path] | None:
     """
     Classify a single file and return (target_base, relative_dest) or None to skip.
@@ -762,6 +777,19 @@ def classify_files(
             continue
 
         effective_rel = Path(*effective_parts)
+
+        # Never overwrite the game's own content0 tree. Classic Community
+        # Patch-style mods ship content/content0/scripts/...; those are
+        # vanilla replacements and deploying them corrupts the install.
+        if _is_witcher3_game(game_domain) and _is_vanilla_content0(effective_rel):
+            plan.skipped.append((rel, "vanilla content0 overwrite refused"))
+            plan.warnings.append(
+                f"{rel}: targets the game's content0 tree; skipped. "
+                "Overwriting vanilla scripts corrupts the install. "
+                "Install this mod manually if you accept that risk."
+            )
+            continue
+
         result = classify_file(effective_rel, game_domain)
 
         if result is None:

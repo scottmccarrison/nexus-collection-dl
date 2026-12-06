@@ -1854,3 +1854,25 @@ def test_witcher3_root_files_and_prefixed_folders_untouched(env):
     assert "Mods/modExample/content/blob0.bundle" in dests
     # Root-level file with a mod-like name is not a folder to route.
     assert not any(d.startswith("Mods/modReadmeish") for d in dests), dests
+
+
+def test_witcher3_refuses_vanilla_content0_overwrite(env):
+    """Classic Community Patch ships content/content0/scripts/...
+
+    Deploying those replaces the game's own scripts and corrupts the
+    install (Classic set-token syntax over Remastered). Must skip + warn.
+    """
+    from nexus_collection_dl.deploy import classify_files
+
+    _src(env, "content/content0/scripts/game/temp.ws", b"classic scripts")
+    _src(env, "content/content0/scripts/game/gui/r4guimanager.ws", b"classic gui")
+    _src(env, "Mods/modOk/content/scripts/game/player/a.ws", b"mod ok")
+    _src(env, "bin/x64_dx12/winmm.dll", b"dll")
+
+    plan = classify_files(env.staging, "witcher3")
+    dests = {d.as_posix() for _s, d in plan.game_root_files + plan.data_files}
+    assert "content/content0/scripts/game/temp.ws" not in dests
+    assert "content/content0/scripts/game/gui/r4guimanager.ws" not in dests
+    assert "Mods/modOk/content/scripts/game/player/a.ws" in dests
+    assert any("content0" in w for w in plan.warnings), plan.warnings
+    assert any("content0" in reason for _p, reason in plan.skipped), plan.skipped
