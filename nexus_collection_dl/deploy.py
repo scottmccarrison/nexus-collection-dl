@@ -246,6 +246,13 @@ class DeployResult:
     warnings: list[str] = field(default_factory=list)
 
 
+def _is_witcher3_game(game_domain: str) -> bool:
+    return game_domain.lower().replace("-", "").replace("_", "") in (
+        "witcher3",
+        "thewitcher3wildhunt",
+    )
+
+
 def _is_bg3_game(game_domain: str) -> bool:
     """Check if this is a Baldur's Gate 3 deployment."""
     return game_domain.lower() in ("baldursgate3", "baldurs_gate_3", "bg3")
@@ -286,6 +293,13 @@ def classify_file(rel_path: Path, game_domain: str) -> tuple[str, Path] | None:
     # Skip Mac OS metadata folders
     if "__macosx" in lower_parts:
         return None
+
+    # ── Witcher 3: archives are game-root-relative ────────────────────────────
+    # W3 mod zips ship the game's own layout (bin/, Mods/, mods/, dlc/) and
+    # the game reads those from the install root. There is no Data/ layer;
+    # the Bethesda default would file everything under game_dir/Data/.
+    if _is_witcher3_game(game_domain):
+        return ("root", rel_path)
 
     # ── BG3-specific handling ──────────────────────────────────────────────────
     if _is_bg3_game(game_domain):

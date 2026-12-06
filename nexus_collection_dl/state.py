@@ -35,6 +35,26 @@ def _is_safe_relative(rel: str) -> bool:
     return not p.is_absolute() and ".." not in p.parts
 
 
+def _coerce_requirement_ids(value: object) -> list[int] | None:
+    """Requirement mod_ids as ints, tolerating digit strings in state.
+
+    GraphQL serializes ID fields as strings, so state written from the
+    collection query can hold "12997" where readers want 12997. Digit
+    strings are coerced; anything unparseable is dropped rather than
+    failing the load, matching the best-effort requirement lookups in
+    api.py.
+    """
+    if not isinstance(value, list):
+        return None
+    out: list[int] = []
+    for item in value:
+        try:
+            out.append(int(item))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 class StateError(Exception):
     """Raised when state file operations fail."""
 
@@ -216,13 +236,14 @@ class ModState:
         phase = data.get("phase", 0)
         if not isinstance(phase, int) or isinstance(phase, bool):
             raise StateError(f"phase must be an integer, got {phase!r}")
-        requirements = data.get("requirements")
-        if requirements is not None and (
-            not isinstance(requirements, list)
-            or not all(isinstance(x, int) for x in requirements)
-        ):
+        # GraphQL serializes ID fields as strings, so sync-written state can
+        # hold "12997" where readers want 12997. Coerce digit strings rather
+        # than refusing to load the file sync just wrote.
+        raw_requirements = data.get("requirements")
+        requirements = _coerce_requirement_ids(raw_requirements)
+        if requirements is None and raw_requirements is not None:
             raise StateError(
-                f"requirements must be a list of integers, got {requirements!r}"
+                f"requirements must be a list of integers, got {raw_requirements!r}"
             )
         fomod_picks = data.get("fomod_picks")
         if fomod_picks is not None and (

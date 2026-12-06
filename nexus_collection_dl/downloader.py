@@ -29,6 +29,7 @@ from .api import (
     suppress_http_debug_logging,
 )
 from .errmsg import exception_reason
+from .extractor import detect_archive_type
 
 # Seconds: (connect timeout, per-read timeout) for download requests.
 CONNECT_TIMEOUT = 15
@@ -293,6 +294,25 @@ class Downloader:
                         f"got {actual_md5}); the download is corrupt or the "
                         f"wrong file"
                     )
+
+            # Community-collection filenames are often extension-less
+            # display names. When the payload sniffs as an archive and the
+            # name carries no archive suffix, publish under a suffixed one:
+            # a zip whose top-level folder is also named X cannot be
+            # extracted next to an archive file named X (file and folder
+            # cannot share a name). Callers record mod_info["filename"] as
+            # the on-disk name (gc claims archives by that path), so keep
+            # it in sync with what is actually published.
+            archive_type = detect_archive_type(temp_path)
+            if archive_type and Path(filename).suffix.lower() not in {
+                ".zip",
+                ".7z",
+                ".rar",
+                ".r00",
+            }:
+                filename = f"{filename}.{archive_type}"
+                final_path = target_dir / filename
+                mod_info["filename"] = filename
 
             # Atomic publish: replaces the final file only now that the
             # payload is fully downloaded and verified.

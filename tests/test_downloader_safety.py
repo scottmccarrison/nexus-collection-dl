@@ -341,3 +341,72 @@ def test_interrupt_cleans_temp_and_leaves_no_partial(tmp_path):
         d.download_mod("skyrim", _mod(), tmp_path)
     assert list(tmp_path.glob(".nexus-download-*")) == []
     assert not (tmp_path / "Mod-1.0.zip").exists()
+
+
+# ---------------------------------------------------------------------------
+# Archive-name normalization (issue #232)
+# ---------------------------------------------------------------------------
+
+
+def _zip_payload(top_folder: str) -> bytes:
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr(f"{top_folder}/content/scripts/local/fix.ws", b"// script")
+    return buf.getvalue()
+
+
+def test_extensionless_archive_publishes_with_suffix(tmp_path):
+    """A display-name filename and the zip's own top folder cannot share a name.
+
+    Community collections name files without extensions. When the zip
+    contains a top-level folder with that same name, publishing the
+    archive as X next to the extracted X/ folder is impossible (ENOTDIR
+    on the publish mkdir). The archive is published as X.zip instead and
+    mod_info keeps the on-disk name, which gc claims archives by.
+    """
+    payload = _zip_payload("modFixEdiblePotionTags")
+    resp = FakeResponse(payload)
+    d, _api = _make_downloader(response=resp)
+    info = _mod(filename="modFixEdiblePotionTags", size=len(payload))
+
+    final = d.download_mod("witcher3", info, tmp_path)
+
+    assert final == tmp_path / "modFixEdiblePotionTags.zip"
+    assert info["filename"] == "modFixEdiblePotionTags.zip"
+    assert final.read_bytes() == payload
+
+    from nexus_collection_dl.extractor import extract_archive
+
+    extracted = extract_archive(final, tmp_path)
+    names = sorted(p.relative_to(tmp_path).as_posix() for p in extracted)
+    assert names == ["modFixEdiblePotionTags/content/scripts/local/fix.ws"]
+    # The extracted folder and the archive coexist now.
+    assert (tmp_path / "modFixEdiblePotionTags").is_dir()
+    assert final.is_file()
+
+
+def test_extensionless_non_archive_keeps_name(tmp_path):
+    payload = b"not an archive at all"
+    resp = FakeResponse(payload)
+    d, _api = _make_downloader(response=resp)
+    info = _mod(filename="readmeish", size=len(payload))
+
+    final = d.download_mod("witcher3", info, tmp_path)
+
+    assert final == tmp_path / "readmeish"
+    assert info["filename"] == "readmeish"
+
+
+def test_already_suffixed_archive_keeps_name(tmp_path):
+    payload = _zip_payload("ModA")
+    resp = FakeResponse(payload)
+    d, _api = _make_downloader(response=resp)
+    info = _mod(filename="ModA.zip", size=len(payload))
+
+    final = d.download_mod("witcher3", info, tmp_path)
+
+    assert final == tmp_path / "ModA.zip"
+    assert info["filename"] == "ModA.zip"

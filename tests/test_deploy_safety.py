@@ -1738,3 +1738,40 @@ def test_conflict_message_keeps_the_source_paths(env):
     (msg,) = result.conflicts
     assert "alpha/content/payload.nif" in msg, msg
     assert "beta/content/payload.nif" in msg, msg
+
+
+# ---------------------------------------------------------------------------
+# Witcher 3: game-root-relative layout (no Data/ layer)
+# ---------------------------------------------------------------------------
+
+
+def test_witcher3_files_land_at_game_root_not_data(env):
+    """W3 archives are game-root-relative: bin/, Mods/, dlc/ at the root.
+
+    The game reads those from the install directory. The Bethesda default
+    files everything under Data/, which the W3 loader never looks in.
+    """
+    from nexus_collection_dl.deploy import classify_files
+
+    _src(env, "bin/x64_dx12/winmm.dll", b"dll")
+    _src(env, "Mods/modExample/content/blob0.bundle", b"bundle")
+    _src(env, "dlc/dlcExample/content/blob0.bundle", b"bundle")
+    _src(env, "README.txt", b"docs")
+
+    plan = classify_files(env.staging, "witcher3")
+    assert plan.data_files == []
+    dests = sorted(dest.as_posix() for _src_p, dest in plan.game_root_files)
+    assert dests == [
+        "Mods/modExample/content/blob0.bundle",
+        "bin/x64_dx12/winmm.dll",
+        "dlc/dlcExample/content/blob0.bundle",
+    ], dests
+
+    result = run_deploy(
+        plan, env.game, method="copy", dry_run=False,
+        backups=env.backups, journal=env.journal, ownership=env.ownership,
+    )
+    assert not result.errors, result.errors
+    assert (env.game / "bin/x64_dx12/winmm.dll").read_bytes() == b"dll"
+    assert (env.game / "Mods/modExample/content/blob0.bundle").read_bytes() == b"bundle"
+    assert not (env.game / "Data").exists()

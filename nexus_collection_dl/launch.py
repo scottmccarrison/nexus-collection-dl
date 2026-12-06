@@ -23,6 +23,7 @@ STEAM_APP_IDS: dict[str, int] = {
     "oblivion": 22330,
     "morrowind": 22320,
     "starfield": 1716740,
+    "witcher3": 292030,
 }
 
 # Script-extender loader names to auto-detect per game domain.
@@ -59,6 +60,10 @@ def add_launch_config(
         entry["loader"] = loader
     elif kind == "custom":
         entry["command"] = command
+    elif kind == "steam" and loader:
+        # VALUE is the Steam app id for steam configs (launch_add passes
+        # it through the loader slot).
+        entry["app_id"] = loader
     configs.append(entry)
     _save_profiles(profiles, next_id)
     return local_id

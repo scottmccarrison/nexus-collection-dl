@@ -3184,7 +3184,7 @@ def profiles_set_game_dir(ctx: click.Context, profile_id: str, path: Path, json_
 @click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
 @click.pass_context
 def profiles_launch_add(ctx: click.Context, profile_id: str, name: str, kind: str, value: str, json_flag: bool) -> None:
-    """Add a launch config to a profile. VALUE is loader (skse) or command (custom)."""
+    """Add a launch config to a profile. VALUE is app id (steam), loader (skse), or command (custom)."""
     if json_flag:
         ctx.obj["json_mode"] = True
     from .launch import LaunchError, add_launch_config
