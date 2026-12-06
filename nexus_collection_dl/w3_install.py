@@ -10,10 +10,13 @@ the user with a game that boots and silently lacks mods.
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
+from .errmsg import exception_reason
 from .steam import STEAM_APP_IDS, find_proton_prefix
 
 # Documents/The Witcher 3 under a Proton prefix; the user directory name is
@@ -375,6 +378,24 @@ def post_deploy(
             "Check Options > Mods in game."
         )
 
+    asi_dll = detect_asi_loader(dests)
+    if asi_dll:
+        dll_base = asi_dll.rsplit(".", 1)[0]
+        changed, override_reason = ensure_asi_override(prefix, dll_name=dll_base)
+        if changed:
+            warnings.append(
+                f"set {dll_base} = native,builtin in the Proton prefix so "
+                "ASI loader plugins can load (Proton prefers its builtin "
+                "DLL without this override)"
+            )
+        elif override_reason:
+            warnings.append(
+                f"ASI loader {asi_dll} present but could not set the Wine "
+                f"override ({override_reason}). Set "
+                f'WINEDLLOVERRIDES="{dll_base}=n,b" %command% in Steam '
+                "launch options."
+            )
+
     if contributed_by_mod:
         for rel, names in sorted(script_collisions(contributed_by_mod).items()):
             # collision ids are game/player/a.ws; merge ids are
@@ -479,3 +500,120 @@ def health_findings(
                 )
             )
     return findings
+
+
+# ---------------------------------------------------------------------------
+# #237 - ASI loader DLL override on Proton
+# ---------------------------------------------------------------------------
+
+# Proxy DLL names Ultimate ASI Loader uses. Presence of one of these next
+# to *.asi is the signature.
+_ASI_PROXY_DLLS = {"winmm.dll", "version.dll", "dinput8.dll", "dinput8proxy.dll"}
+
+
+def detect_asi_loader(dest_paths: Iterable[str]) -> str | None:
+    """Return the proxy DLL name if an ASI loader is in the loadout.
+
+    Signature: a system-library-named DLL (winmm/version/dinput8) sitting
+    next to at least one ``*.asi`` plugin (under ``bin/`` or similar).
+    """
+    dests = [d.replace("\\", "/") for d in dest_paths]
+    asi_dirs: set[str] = set()
+    for d in dests:
+        if d.lower().endswith(".asi"):
+            asi_dirs.add(d.rsplit("/", 1)[0] if "/" in d else "")
+    if not asi_dirs:
+        return None
+    for d in dests:
+        name = d.rsplit("/", 1)[-1].lower()
+        if name in _ASI_PROXY_DLLS:
+            parent = d.rsplit("/", 1)[0] if "/" in d else ""
+            if parent in asi_dirs or not parent:
+                return name
+            # proxy in bin/x64_dx12 and asi in same folder
+            if parent in asi_dirs:
+                return name
+    # Also accept proxy and asi anywhere under the same bin tree
+    for d in dests:
+        name = d.rsplit("/", 1)[-1].lower()
+        if name in _ASI_PROXY_DLLS and "/bin/" in d:
+            return name
+    return None
+
+
+def ensure_asi_override(
+    prefix: Path | None,
+    dll_name: str = "winmm",
+    game_domain: str = "witcher3",
+) -> tuple[bool, str | None]:
+    """Set Wine DllOverrides so the ASI proxy loads instead of builtin.
+
+    Writes ``<dll> = native,builtin`` into
+    ``HKCU\\Software\\Wine\\DllOverrides`` via ``wine reg add`` on the
+    prefix. Proton's ``user_settings.py`` cannot do this: Proton puts
+    WINEDLLOVERRIDES in the environment first and only sets missing keys.
+
+    Returns (changed, error).
+    """
+    if prefix is None:
+        prefix = find_proton_prefix(game_domain)
+    if prefix is None:
+        return False, "no Proton prefix found"
+    wine64 = _find_wine64(prefix)
+    if wine64 is None:
+        return False, "wine64 not found next to the prefix"
+
+    for base in (prefix, prefix / "pfx"):
+        pfx = base if (base / "drive_c").is_dir() else None
+        if pfx is None:
+            continue
+        env = os.environ.copy()
+        env["WINEPREFIX"] = str(pfx)
+        # Match a wineserver that may already be running with fsync.
+        env.setdefault("WINEFSYNC", "1")
+        try:
+            proc = subprocess.run(
+                [
+                    str(wine64),
+                    "reg",
+                    "add",
+                    r"HKCU\Software\Wine\DllOverrides",
+                    "/v",
+                    dll_name,
+                    "/d",
+                    "native,builtin",
+                    "/f",
+                ],
+                capture_output=True,
+                encoding="utf-8",
+                env=env,
+                check=False,
+                timeout=60,
+            )
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return False, exception_reason(e)
+        if proc.returncode != 0:
+            reason = (proc.stderr or proc.stdout or "").strip().splitlines()
+            detail = reason[0][:80] if reason else f"exit {proc.returncode}"
+            return False, detail
+        return True, None
+    return False, "no drive_c under prefix"
+
+
+def _find_wine64(prefix: Path) -> Path | None:
+    """Locate wine64 for a Proton prefix (compatdata dir or pfx dir)."""
+    candidates = [
+        prefix / "files" / "bin" / "wine64",
+        prefix / "pfx" / "files" / "bin" / "wine64",
+    ]
+    # Proton install sits next to compatdata, not inside the prefix.
+    # Try well-known relative location from steamapps.
+    for parent in [prefix, *prefix.parents]:
+        steamapps = parent if parent.name == "steamapps" else parent / "steamapps"
+        candidates.extend(steamapps.glob("common/Proton */files/bin/wine64"))
+        if parent.name == "steamapps":
+            break
+    for c in candidates:
+        if c.is_file():
+            return c
+    return None
