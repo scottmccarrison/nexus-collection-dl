@@ -193,3 +193,18 @@ def test_link_lookup_malformed_link_entry_is_wrapped(body):
         )
     assert "manifest download failed" in str(excinfo.value)
     assert_url_free(excinfo)
+
+
+def test_parse_collection_json_accepts_string_load_order_entries():
+    """loadOrder entries may be bare plugin filenames, not only dicts.
+
+    oznz3s (TW3 Lightly Modded) ships loadOrder as strings and crashed
+    sync with AttributeError: 'str' object has no attribute 'get'.
+    """
+    manifest = manifest_module._parse_collection_json({
+        "mods": [],
+        "loadOrder": ["foo.esm", "bar.esp", {"name": "baz.esp", "enabled": False}],
+    })
+    assert [p["filename"] for p in manifest.plugins] == ["foo.esm", "bar.esp", "baz.esp"]
+    assert manifest.plugins[0]["enabled"] is True
+    assert manifest.plugins[2]["enabled"] is False
