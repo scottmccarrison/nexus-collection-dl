@@ -294,3 +294,28 @@ def test_health_does_not_flag_rsblob_build_tokens():
     findings = health_findings(prefix=None, dest_by_mod={}, staging_by_mod={})
     assert not any("precompiled" in f[1].lower() for f in findings)
     assert not any("build" in f[2].lower() and "compiled" in f[2].lower() for f in findings)
+
+
+def test_detect_asi_loader_signature():
+    from nexus_collection_dl.w3_install import detect_asi_loader
+
+    dests = [
+        "bin/x64_dx12/winmm.dll",
+        "bin/x64_dx12/GFP.asi",
+        "bin/x64_dx12/settings_updater.asi",
+        "Mods/modX/content/a.b",
+    ]
+    assert detect_asi_loader(dests) == "winmm.dll"
+    assert detect_asi_loader(["Mods/modX/content/a.b"]) is None
+    assert detect_asi_loader(["bin/x64_dx12/winmm.dll"]) is None
+    assert detect_asi_loader(
+        ["bin/version.dll", "bin/helper.asi"]
+    ) == "version.dll"
+
+
+def test_asi_override_reports_missing_prefix():
+    from nexus_collection_dl.w3_install import ensure_asi_override
+
+    changed, err = ensure_asi_override(prefix=None, dll_name="winmm", game_domain="not-a-game")
+    assert changed is False
+    assert err
