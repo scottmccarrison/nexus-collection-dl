@@ -1835,6 +1835,14 @@ class _ShellSession:
             resolve_profile,
             set_game_dir,
         )
+
+        def _unquote(s: str) -> str:
+            """Strip surrounding quotes from an argument."""
+            s = s.strip()
+            if len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
+                return s[1:-1]
+            return s
+
         parts = rest.split(None, 1)
         if not parts:
             self._profile_list()
@@ -1862,7 +1870,7 @@ class _ShellSession:
                     self.console.print("Usage: /profile add <id> <collection-or-mod>")
                     return
                 pid = resolve_profile(a[0])
-                kind, ref = detect_ref(a[1])
+                kind, ref = detect_ref(_unquote(a[1]))
                 status = add_to_profile(pid, kind, ref)
                 if status == "already_present":
                     self.console.print(
@@ -1876,7 +1884,7 @@ class _ShellSession:
                     self.console.print("Usage: /profile remove <id> <collection-or-mod>")
                     return
                 pid = resolve_profile(a[0])
-                kind, ref = detect_ref(a[1])
+                kind, ref = detect_ref(_unquote(a[1]))
                 status = remove_from_profile(pid, kind, ref)
                 if status == "not_present":
                     self.console.print(

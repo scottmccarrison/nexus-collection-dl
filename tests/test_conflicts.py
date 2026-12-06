@@ -80,7 +80,7 @@ def test_format_report_with_overlaps():
     ])
     out = format_report(report)
     assert "f.nif" in out
-    assert "winner: B" in out
+    assert "winner (by mod position): B" in out
 
 
 def test_plugin_conflicts_need_two_plugins(tmp_path):
