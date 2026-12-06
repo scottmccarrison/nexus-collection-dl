@@ -17,6 +17,7 @@ only encoding supported by evidence on this install.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import tempfile
 from collections.abc import Iterable, Mapping
@@ -225,12 +226,18 @@ def write_merged_mod(
 ) -> list[Path]:
     """Write clean merges into ``dest_root/mod_name/content/<script_id>``.
 
-    Conflict and error outcomes are not written: a merge with ``<<<<<<<``
-    markers would fail script compile, and a silent single-winner is what
-    the game already does. Returns the paths written.
+    The previous merged mod is removed first: a leftover from another
+    loadout would keep shipping the old combined scripts. Conflict and
+    error outcomes are not written - ``<<<<<<<`` markers would fail script
+    compile. Returns the paths written (empty when nothing merged clean).
     """
-    written: list[Path] = []
     mod_dir = Path(dest_root) / mod_name
+    # Clear the previous merged mod. We own this folder name; a stale copy
+    # from another collection is wrong even if we are about to write here.
+    if mod_dir.exists():
+        shutil.rmtree(mod_dir)
+
+    written: list[Path] = []
     for outcome in report.clean:
         if not outcome.merged_text:
             continue

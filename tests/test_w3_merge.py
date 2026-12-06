@@ -182,3 +182,68 @@ def test_post_deploy_skips_already_merged_ids():
         merged_script_ids=[],
     )
     assert any("Script Merger" in w for w in out2), out2
+
+
+def test_write_merged_mod_clears_stale_merges(tmp_path: Path):
+    """A leftover merged mod from another loadout must not survive.
+
+    Deploying collection B after collection A left A's combined scripts
+    in mod0000_nexusdl_merged; the game kept loading the wrong merges.
+    """
+    vanilla_root = tmp_path / "content0"
+    _write(vanilla_root / "scripts" / "game" / "a.ws", BASE.replace("\n", "\r\n"))
+    _write(
+        tmp_path / "Mods" / "modA" / "content" / "scripts" / "game" / "a.ws",
+        BASE.replace("    // vanilla head", "    // A").replace("\n", "\r\n"),
+    )
+    _write(
+        tmp_path / "Mods" / "modB" / "content" / "scripts" / "game" / "a.ws",
+        BASE.replace("    // vanilla tail", "    // B").replace("\n", "\r\n"),
+    )
+    dest_root = tmp_path / "game" / "Mods"
+    stale = dest_root / MERGED_MOD_NAME / "content" / "scripts" / "game" / "old.ws"
+    _write(stale, "// stale from another loadout")
+
+    report = merge_collisions(
+        vanilla_root=vanilla_root,
+        contributed_by_mod={
+            "modA": ["Mods/modA/content/scripts/game/a.ws"],
+            "modB": ["Mods/modB/content/scripts/game/a.ws"],
+        },
+        staging_roots={
+            "modA": tmp_path / "Mods" / "modA",
+            "modB": tmp_path / "Mods" / "modB",
+        },
+    )
+    written = write_merged_mod(report, vanilla_root=vanilla_root, dest_root=dest_root)
+    assert len(written) == 1
+    assert not stale.exists()
+    assert (dest_root / MERGED_MOD_NAME / "content" / "scripts" / "game" / "a.ws").exists()
+
+
+def test_write_merged_mod_removes_folder_when_nothing_clean(tmp_path: Path):
+    vanilla_root = tmp_path / "content0"
+    _write(vanilla_root / "scripts" / "game" / "c.ws", BASE.replace("x = 1;", "x = 0;"))
+    _write(tmp_path / "Mods" / "modA" / "content" / "scripts" / "game" / "c.ws",
+           BASE.replace("x = 1;", "x = 111;"))
+    _write(tmp_path / "Mods" / "modB" / "content" / "scripts" / "game" / "c.ws",
+           BASE.replace("x = 1;", "x = 222;"))
+    dest_root = tmp_path / "game" / "Mods"
+    stale = dest_root / MERGED_MOD_NAME / "content" / "scripts" / "game" / "old.ws"
+    _write(stale, "// stale")
+
+    report = merge_collisions(
+        vanilla_root=vanilla_root,
+        contributed_by_mod={
+            "modA": ["Mods/modA/content/scripts/game/c.ws"],
+            "modB": ["Mods/modB/content/scripts/game/c.ws"],
+        },
+        staging_roots={
+            "modA": tmp_path / "Mods" / "modA",
+            "modB": tmp_path / "Mods" / "modB",
+        },
+    )
+    assert report.conflicts
+    written = write_merged_mod(report, vanilla_root=vanilla_root, dest_root=dest_root)
+    assert written == []
+    assert not (dest_root / MERGED_MOD_NAME).exists()
