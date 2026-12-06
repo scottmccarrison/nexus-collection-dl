@@ -1,8 +1,7 @@
 # Publish to PyPI when a GitHub release is published.
 #
-# Auth: repository secret PYPI_API_TOKEN (PyPI API token for the
-# nexus-collection-dl project). Alternatively configure PyPI Trusted
-# Publishing and drop the password input.
+# Auth: PyPI Trusted Publisher on pypi.org (this workflow, environment
+# pypi), or secret PYPI_API_TOKEN as fallback.
 name: Publish to PyPI
 
 on:
@@ -11,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   publish:
