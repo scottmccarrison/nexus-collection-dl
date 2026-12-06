@@ -98,6 +98,16 @@ def test_mods_settings_path_under_prefix(tmp_path: Path):
     assert found == docs / "mods.settings"
 
 
+def test_mods_settings_path_compatdata_dir_without_pfx_suffix(tmp_path: Path):
+    """State stores .../compatdata/<id>; the tree lives under that/pfx/."""
+    compat = tmp_path / "compatdata" / "292030"
+    docs = compat / "pfx" / "drive_c" / "users" / "steamuser" / "Documents" / "The Witcher 3"
+    docs.mkdir(parents=True)
+    (docs / "mods.settings").write_text("[modx]\nEnabled=true\n")
+    found = mods_settings_path(prefix=compat)
+    assert found == docs / "mods.settings"
+
+
 def test_mods_settings_path_first_boot_directory_without_file(tmp_path: Path):
     prefix = tmp_path / "pfx"
     docs = prefix / "drive_c" / "users" / "gamer" / "Documents" / "The Witcher 3"

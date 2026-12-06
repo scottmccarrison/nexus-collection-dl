@@ -41,23 +41,24 @@ def mods_settings_path(prefix: Path | None = None, game_domain: str = "witcher3"
     """Locate the game's mods.settings.
 
     Lives in the Proton prefix under ``users/*/Documents/The Witcher 3/``.
-    Returns None when no prefix or no Documents tree exists yet (the game
-    has never written one).
+    Callers pass either the prefix itself (``.../compatdata/<id>/pfx``) or
+    the compatdata dir (``.../compatdata/<id>``) - both appear in the wild.
+    Returns None when no prefix or no Documents tree exists yet.
     """
     if prefix is None:
         prefix = find_proton_prefix(game_domain)
     if prefix is None:
         return None
-    users = prefix / "drive_c" / "users"
-    if not users.is_dir():
-        return None
-    hits = sorted(users.glob(f"*/{_DOCS_REL.as_posix()}"))
-    if hits:
-        return hits[0]
-    # First boot: the directory may exist without the file.
-    dirs = sorted(users.glob("*/Documents/The Witcher 3"))
-    if dirs:
-        return dirs[0] / "mods.settings"
+    for base in (prefix, prefix / "pfx"):
+        users = base / "drive_c" / "users"
+        if not users.is_dir():
+            continue
+        hits = sorted(users.glob(f"*/{_DOCS_REL.as_posix()}"))
+        if hits:
+            return hits[0]
+        dirs = sorted(users.glob("*/Documents/The Witcher 3"))
+        if dirs:
+            return dirs[0] / "mods.settings"
     return None
 
 
@@ -248,8 +249,14 @@ def save_buildid(prefix: Path | None = None, game_domain: str = "witcher3") -> s
     if prefix is None:
         return None
     saves: list[Path] = []
-    for user_dir in (prefix / "drive_c" / "users").glob("*"):
-        saves.extend((user_dir / "Documents" / "The Witcher 3" / "gamesaves").glob("*.json"))
+    for base in (prefix, prefix / "pfx"):
+        users = base / "drive_c" / "users"
+        if not users.is_dir():
+            continue
+        for user_dir in users.glob("*"):
+            saves.extend((user_dir / "Documents" / "The Witcher 3" / "gamesaves").glob("*.json"))
+        if saves:
+            break
     if not saves:
         return None
     newest = max(saves, key=lambda p: p.stat().st_mtime)
