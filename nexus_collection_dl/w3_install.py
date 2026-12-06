@@ -340,7 +340,9 @@ def post_deploy(
 
     if contributed_by_mod:
         for rel, names in sorted(script_collisions(contributed_by_mod).items()):
-            if rel.lower() in merged:
+            # collision ids are game/player/a.ws; merge ids are
+            # scripts/game/player/a.ws. Accept either spelling.
+            if rel.lower() in merged or f"scripts/{rel.lower()}" in merged:
                 continue
             joined = ", ".join(names)
             warnings.append(

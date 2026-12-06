@@ -158,3 +158,27 @@ def test_merge_collisions_ignores_non_scripts_and_singles(tmp_path: Path):
         staging_roots={"modA": tmp_path / "Mods" / "modA"},
     )
     assert report.outcomes == []
+
+
+def test_post_deploy_skips_already_merged_ids():
+    """Collision ids (game/a.ws) and merge ids (scripts/game/a.ws) differ."""
+    from nexus_collection_dl.w3_install import post_deploy
+
+    contributed = {
+        "modA": ["Mods/modA/content/scripts/game/a.ws"],
+        "modB": ["Mods/modB/content/scripts/game/a.ws"],
+    }
+    out = post_deploy(
+        prefix=None,
+        dest_paths=["Mods/modA/content/scripts/game/a.ws"],
+        contributed_by_mod=contributed,
+        merged_script_ids=["scripts/game/a.ws"],
+    )
+    assert not any("Script Merger" in w for w in out), out
+    out2 = post_deploy(
+        prefix=None,
+        dest_paths=["Mods/modA/content/scripts/game/a.ws"],
+        contributed_by_mod=contributed,
+        merged_script_ids=[],
+    )
+    assert any("Script Merger" in w for w in out2), out2
