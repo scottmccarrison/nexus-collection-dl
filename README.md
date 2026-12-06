@@ -10,7 +10,7 @@ Download and manage [Nexus Mods](https://www.nexusmods.com/) collections on Linu
 
 ```bash
 # Install
-uv tool install "nexus-collection-dl @ git+https://github.com/scottmccarrison/nexus-collection-dl@main"
+uv tool install nexus-collection-dl
 
 # Configure (detects Steam, asks where collections live)
 nexus-dl setup
@@ -67,18 +67,32 @@ or set `winmm` = `native,builtin` in the prefix's `HKCU\Software\Wine\DllOverrid
 
 ## Installation
 
-Python 3.10+ required.
+Python 3.10+ required. PyPI packages are published with each GitHub release.
 
 **With `uv tool` (recommended):**
 
 ```bash
-uv tool install "nexus-collection-dl @ git+https://github.com/scottmccarrison/nexus-collection-dl@main"
+uv tool install nexus-collection-dl
 ```
 
 **With `pip`:**
 
 ```bash
-pip install "nexus-collection-dl @ git+https://github.com/scottmccarrison/nexus-collection-dl@main"
+pip install nexus-collection-dl
+```
+
+**Upgrade:**
+
+```bash
+uv tool upgrade nexus-collection-dl
+# or
+pip install -U nexus-collection-dl
+```
+
+**From source** (git, if you need a branch that is not on PyPI yet):
+
+```bash
+uv tool install "nexus-collection-dl @ git+https://github.com/scottmccarrison/nexus-collection-dl@beta"
 ```
 
 **With Docker (includes LOOT plugin sorting):**
