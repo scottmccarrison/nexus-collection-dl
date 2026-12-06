@@ -62,15 +62,20 @@ class MergeReport:
 
 
 def _decode_script(data: bytes) -> str:
-    """Decode a .ws file to text. UTF-16 BOM, UTF-8 BOM, else utf-8/latin1."""
-    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        return data.decode("utf-16")
-    if data[:3] == b"\xef\xbb\xbf":
-        return data[3:].decode("utf-8")
+    """Decode a .ws file to text. Never raises.
+
+    UTF-16 BOM, UTF-8 BOM, else utf-8 with a latin1 fallback. A deploy
+    runs this after state.save(); an uncaught decode error would leave a
+    persisted deploy with no result and no post_deploy.
+    """
     try:
+        if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            return data.decode("utf-16")
+        if data[:3] == b"\xef\xbb\xbf":
+            return data[3:].decode("utf-8")
         return data.decode("utf-8")
     except UnicodeDecodeError:
-        return data.decode("latin1")
+        return data.decode("latin1", errors="replace")
 
 
 def _write_vanilla_style(text: str, dest: Path, vanilla: Path) -> None:
@@ -160,15 +165,36 @@ def content_script_rel(dest: str) -> str | None:
     ``Mods/modA/content/scripts/game/a.ws`` -> ``scripts/game/a.ws``.
     That is the path vanilla uses under ``content/content0/`` and where
     the merged meta-mod must place its copy.
+
+    Returns None for paths that escape ``content/`` or are not under
+    ``scripts/``. Callers write this string as a relative path; it must
+    never contain ``..`` or an absolute prefix.
     """
     d = dest.replace("\\", "/")
-    marker = "/content/"
+    marker = "/content/scripts/"
     if marker in d:
         rest = d.split(marker, 1)[1]
-        return rest or None
-    if d.startswith("content/"):
-        return d[len("content/") :] or None
-    return None
+        rel = "scripts/" + rest
+    elif d.startswith("content/scripts/"):
+        rel = d[len("content/") :]
+    else:
+        marker = "/content/"
+        if marker in d:
+            rest = d.split(marker, 1)[1]
+            rel = rest or ""
+        elif d.startswith("content/"):
+            rel = d[len("content/") :]
+        else:
+            return None
+    if not rel:
+        return None
+    parts = [p for p in rel.split("/") if p not in ("", ".")]
+    if any(p == ".." for p in parts):
+        return None
+    normalized = "/".join(parts)
+    if not normalized.startswith("scripts/"):
+        return None
+    return normalized or None
 
 
 def merge_collisions(
@@ -249,11 +275,23 @@ def write_merged_mod(
 
 
 def owner_from_dest(dest: str) -> str | None:
-    """Mod folder name from a deploy dest (``Mods/modX/...`` -> ``modX``)."""
+    """Mod folder name from a deploy dest (``Mods/modX/...`` -> ``modX``).
+
+    Uses the last ``Mods`` segment whose next part looks like a mod folder
+    (``mod*`` or ``dlc*``). A parent directory also named ``mods`` (for
+    example ``/home/u/mods/SteamLibrary/...``) must not win.
+    """
     parts = [p for p in dest.replace("\\", "/").split("/") if p]
     lower = [p.lower() for p in parts]
+    for idx in range(len(lower) - 1, -1, -1):
+        if lower[idx] != "mods":
+            continue
+        if idx + 1 < len(parts):
+            nxt = lower[idx + 1]
+            if nxt.startswith(("mod", "dlc")):
+                return parts[idx + 1]
     if "mods" in lower:
-        idx = lower.index("mods")
+        idx = len(lower) - 1 - lower[::-1].index("mods")
         if idx + 1 < len(parts):
             return parts[idx + 1]
     return None
@@ -285,22 +323,22 @@ def merge_plan_scripts(
             by_id.setdefault(rel, {})[owner] = path
 
     report = MergeReport()
-    if not any(len(v) > 1 for v in by_id.values()):
-        return report, []
-
-    with tempfile.TemporaryDirectory(prefix="w3merge-") as td:
-        workdir = Path(td)
-        for rel, versions in sorted(by_id.items()):
-            if len(versions) < 2:
-                continue
-            vanilla = Path(vanilla_root) / rel
-            report.outcomes.append(
-                merge_script_set(
-                    vanilla=vanilla,
-                    mod_versions=versions,
-                    script_id=rel,
-                    workdir=workdir,
+    # Always finish through write_merged_mod so a leftover meta-mod from
+    # another collection is cleared even when this deploy has no collisions.
+    if any(len(v) > 1 for v in by_id.values()):
+        with tempfile.TemporaryDirectory(prefix="w3merge-") as td:
+            workdir = Path(td)
+            for rel, versions in sorted(by_id.items()):
+                if len(versions) < 2:
+                    continue
+                vanilla = Path(vanilla_root) / rel
+                report.outcomes.append(
+                    merge_script_set(
+                        vanilla=vanilla,
+                        mod_versions=versions,
+                        script_id=rel,
+                        workdir=workdir,
+                    )
                 )
-            )
     written = write_merged_mod(report, vanilla_root=vanilla_root, dest_root=mods_dir)
     return report, written

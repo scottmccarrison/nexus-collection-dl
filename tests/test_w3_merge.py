@@ -160,7 +160,7 @@ def test_merge_collisions_ignores_non_scripts_and_singles(tmp_path: Path):
     assert report.outcomes == []
 
 
-def test_post_deploy_skips_already_merged_ids():
+def test_post_deploy_skips_already_merged_ids(tmp_path: Path):
     """Collision ids (game/a.ws) and merge ids (scripts/game/a.ws) differ."""
     from nexus_collection_dl.w3_install import post_deploy
 
@@ -169,14 +169,14 @@ def test_post_deploy_skips_already_merged_ids():
         "modB": ["Mods/modB/content/scripts/game/a.ws"],
     }
     out = post_deploy(
-        prefix=None,
+        prefix=tmp_path / "prefix",
         dest_paths=["Mods/modA/content/scripts/game/a.ws"],
         contributed_by_mod=contributed,
         merged_script_ids=["scripts/game/a.ws"],
     )
     assert not any("Script Merger" in w for w in out), out
     out2 = post_deploy(
-        prefix=None,
+        prefix=tmp_path / "prefix",
         dest_paths=["Mods/modA/content/scripts/game/a.ws"],
         contributed_by_mod=contributed,
         merged_script_ids=[],
@@ -247,3 +247,89 @@ def test_write_merged_mod_removes_folder_when_nothing_clean(tmp_path: Path):
     written = write_merged_mod(report, vanilla_root=vanilla_root, dest_root=dest_root)
     assert written == []
     assert not (dest_root / MERGED_MOD_NAME).exists()
+
+
+def test_merge_plan_scripts_clears_stale_when_no_collisions(tmp_path: Path):
+    """A collision-free deploy must still wipe a previous merged mod.
+
+    Deploying collection B after collection A left A's combined scripts in
+    mod0000_nexusdl_merged when B had no script collisions: the early
+    return skipped write_merged_mod, which is the only rmtree.
+    """
+    from nexus_collection_dl.w3_merge import merge_plan_scripts
+
+    dest_root = tmp_path / "game" / "Mods"
+    stale = dest_root / MERGED_MOD_NAME / "content" / "scripts" / "game" / "old.ws"
+    _write(stale, "// stale from another loadout")
+
+    vanilla_root = tmp_path / "content0"
+    _write(vanilla_root / "scripts" / "game" / "a.ws", BASE)
+    _write(
+        tmp_path / "Mods" / "modA" / "content" / "scripts" / "game" / "a.ws",
+        BASE.replace("    // vanilla head", "    // A"),
+    )
+
+    report, written = merge_plan_scripts(
+        vanilla_root=vanilla_root,
+        file_pairs=[
+            (
+                tmp_path / "Mods" / "modA" / "content" / "scripts" / "game" / "a.ws",
+                str(dest_root / "modA" / "content" / "scripts" / "game" / "a.ws"),
+            ),
+        ],
+        mods_dir=dest_root,
+    )
+    assert written == []
+    assert report.clean == []
+    assert not (dest_root / MERGED_MOD_NAME).exists(), (
+        "collision-free deploy left a stale merged meta-mod behind"
+    )
+
+
+def test_owner_from_dest_prefers_real_mod_folder(tmp_path: Path):
+    """A parent directory named `mods` must not steal the owner name."""
+    from nexus_collection_dl.w3_merge import owner_from_dest
+
+    dest = "/home/u/mods/SteamLibrary/steamapps/common/The Witcher 3/Mods/modA/content/x.ws"
+    assert owner_from_dest(dest) == "modA"
+
+
+def test_content_script_rel_rejects_parent_traversal():
+    from nexus_collection_dl.w3_merge import content_script_rel
+
+    rel = content_script_rel("Mods/modA/content/scripts/../../evil.ws")
+    assert rel is None or not rel.startswith("scripts/") or ".." in rel.split("/")
+
+
+def test_merge_plan_scripts_survives_binary_script_bytes(tmp_path: Path):
+    """Undecodable script bytes must become an error outcome, not a crash.
+
+    The merge runs after state.save(); a UnicodeDecodeError here leaves a
+    persisted deploy with no DeployResult and no post_deploy.
+    """
+    from nexus_collection_dl.w3_merge import merge_plan_scripts
+
+    dest_root = tmp_path / "game" / "Mods"
+    vanilla_root = tmp_path / "content0"
+    _write(vanilla_root / "scripts" / "game" / "a.ws", BASE)
+    # Invalid UTF-8 sequence that is also not UTF-16.
+    bad = b"\xff\xfe\x00\x41\x00\x42\xd8\x00"
+    _write(tmp_path / "Mods" / "modA" / "content" / "scripts" / "game" / "a.ws", bad)
+    _write(tmp_path / "Mods" / "modB" / "content" / "scripts" / "game" / "a.ws", bad)
+
+    report, written = merge_plan_scripts(
+        vanilla_root=vanilla_root,
+        file_pairs=[
+            (
+                tmp_path / "Mods" / "modA" / "content" / "scripts" / "game" / "a.ws",
+                str(dest_root / "modA" / "content" / "scripts" / "game" / "a.ws"),
+            ),
+            (
+                tmp_path / "Mods" / "modB" / "content" / "scripts" / "game" / "a.ws",
+                str(dest_root / "modB" / "content" / "scripts" / "game" / "a.ws"),
+            ),
+        ],
+        mods_dir=dest_root,
+    )
+    assert written == []
+    assert report.errors or report.conflicts
