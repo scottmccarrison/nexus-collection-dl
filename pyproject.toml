@@ -40,8 +40,10 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/scottmccarrison/nexus-collection-dl"
+Documentation = "https://github.com/scottmccarrison/nexus-collection-dl/blob/main/README.md"
 Repository = "https://github.com/scottmccarrison/nexus-collection-dl"
 Issues = "https://github.com/scottmccarrison/nexus-collection-dl/issues"
+Changelog = "https://github.com/scottmccarrison/nexus-collection-dl/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 # There is deliberately no `loot` extra. The libloot Python bindings are not
