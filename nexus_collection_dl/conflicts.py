@@ -52,8 +52,10 @@ def detect_file_overlaps(mods: dict[Any, Any]) -> list[FileOverlap]:
     """Find files provided by more than one mod.
 
     ``mods`` is the state's ``mods`` dict (file_id -> ModState).
-    Returns overlaps sorted by file path. The mod that loads last
-    (highest position) wins; we report all providers and the winner.
+    Returns overlaps sorted by file path. The "winner" is the mod with
+    the highest position (last in mod order). Note: the actual deploy
+    winner depends on source path order and may differ. When two mods
+    reference the same physical file, no overwrite occurs.
     """
     # Build file -> [(mod_name, position)] for every contributed file.
     file_map: dict[str, list[tuple[str, int]]] = {}
@@ -187,9 +189,13 @@ def format_report(report: ConflictReport) -> str:
         for ov in report.file_overlaps[:20]:
             lines.append(f"  {ov.path}")
             lines.append(f"    provided by: {', '.join(ov.mod_names)}")
-            lines.append(f"    winner: {ov.winning_mod}")
+            lines.append(f"    winner (by mod position): {ov.winning_mod}")
         if len(report.file_overlaps) > 20:
             lines.append(f"  ... and {len(report.file_overlaps) - 20} more")
+        lines.append(
+            "  Note: deploy order may differ from mod position."
+            " When two mods reference the same file, no overwrite occurs."
+        )
 
     if report.plugin_conflicts:
         lines.append(

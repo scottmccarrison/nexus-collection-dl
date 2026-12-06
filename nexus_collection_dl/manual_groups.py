@@ -71,7 +71,7 @@ def list_groups() -> list[dict[str, Any]]:
 
 
 def create_group(name: str, game: str, collections_root: Path | None = None) -> int:
-    """Create an empty manual group. Returns its ID."""
+    """Create an empty manual group with a state file. Returns its ID."""
     groups, next_id = _load_groups()
     if name in groups:
         raise GroupError(f"A group named {name!r} already exists.")
@@ -91,6 +91,19 @@ def create_group(name: str, game: str, collections_root: Path | None = None) -> 
         "dir": str(gdir),
     }
     _save_groups(groups, next_id + 1)
+    # Initialize the state directory so mods can be added immediately.
+    gdir.mkdir(parents=True, exist_ok=True)
+    import json as _json
+
+    state = {
+        "collection_url": f"manual:{name}",
+        "collection_name": name,
+        "collection_revision": 1,
+        "game_domain": game,
+        "mods": {},
+        "tombstones": {},
+    }
+    (gdir / ".nexus-state.json").write_text(_json.dumps(state))
     return gid
 
 

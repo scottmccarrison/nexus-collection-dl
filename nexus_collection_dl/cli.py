@@ -1237,6 +1237,9 @@ def add_local(
         f"(ID: {synthetic_id}, phase 999).[/green]"
     )
 
+    # Surface conflicts with the newly added mod.
+    _warn_new_conflicts(ctx, mods_dir, name)
+
 
 @main.command(name="import")
 @click.argument("mods_dir", type=click.Path(exists=True, path_type=Path))
@@ -2321,12 +2324,34 @@ def troubleshoot_cmd(ctx: click.Context, mods_dir: Path, game_dir: Path | None, 
         broken = answer in ("y", "yes", "")
         culprit = record_result(state_bs, half_a, broken)
         if culprit:
-            console.print(f"\n[red]Culprit found:[/red] {culprit}")
-            console.print("Disable or update this mod.")
+            # Verify: the culprit alone must break. If not, it's an interaction.
+            console.print(f"\n[bold]Verification[/bold] ({culprit} alone)")
+            console.print("  Deploy ONLY this mod and launch the game.")
+            verify = input("  Does the problem still happen? [y/n] > ").strip().lower()
+            if verify not in ("y", "yes"):
+                console.print(
+                    f"\n[yellow]{culprit} does not break the game alone.[/yellow]"
+                )
+                console.print(
+                    "The problem is likely an interaction between two or more mods."
+                )
+                console.print("Try disabling combinations manually.")
+            else:
+                console.print(f"\n[red]Culprit found:[/red] {culprit}")
+                console.print("Disable or update this mod.")
             return
 
-    console.print(f"\n[red]Culprit found:[/red] {state_bs.candidates[0]}")
-    console.print("Disable or update this mod.")
+    # Last candidate - verify it too
+    last = state_bs.candidates[0]
+    console.print(f"\n[bold]Verification[/bold] ({last} alone)")
+    console.print("  Deploy ONLY this mod and launch the game.")
+    verify = input("  Does the problem still happen? [y/n] > ").strip().lower()
+    if verify not in ("y", "yes"):
+        console.print(f"\n[yellow]{last} does not break the game alone.[/yellow]")
+        console.print("The problem is likely an interaction between two or more mods.")
+    else:
+        console.print(f"\n[red]Culprit found:[/red] {last}")
+        console.print("Disable or update this mod.")
 
 
 @main.command(name="shell")
