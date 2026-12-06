@@ -25,6 +25,21 @@ def test_mod_settings_key_from_dest_and_folder():
     assert mod_settings_key("modGFP_Full") == "modgfp_full"
     assert mod_settings_key("dlc/dlcGFP_Full/content/blob0.bundle") is None
     assert mod_settings_key("bin/x64_dx12/winmm.dll") is None
+    # Deploy records store absolute dests (#239 miss: keys were all None).
+    assert (
+        mod_settings_key(
+            "/mnt/games/SteamLibrary/steamapps/common/The Witcher 3/"
+            "Mods/modGFP_Full/content/blob0.bundle"
+        )
+        == "modgfp_full"
+    )
+    assert (
+        mod_settings_key(
+            "/mnt/games/SteamLibrary/steamapps/common/The Witcher 3/"
+            "dlc/dlcGFP_Full/content/blob0.bundle"
+        )
+        is None
+    )
 
 
 def test_deployed_mod_keys_collects_mods_folders():

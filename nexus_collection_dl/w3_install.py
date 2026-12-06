@@ -105,21 +105,26 @@ def write_mods_settings(path: Path, settings: dict[str, bool]) -> None:
 def mod_settings_key(dest_or_folder: str) -> str | None:
     """Map a deploy dest or mod folder to the mods.settings section key.
 
-    ``Mods/modGFP_Full/content/x`` -> ``modgfp_full``.
-    ``modGFP_Full`` -> ``modgfp_full``.
-    Non-mod paths return None.
+    Handles relative dests (``Mods/modGFP_Full/content/x``) and the
+    absolute dests deploy records actually store
+    (``/mnt/games/.../Mods/modGFP_Full/content/x``).
+    ``modGFP_Full`` -> ``modgfp_full``. Non-mod paths return None.
     """
     p = dest_or_folder.replace("\\", "/").strip("/")
     if not p:
         return None
-    parts = p.split("/")
-    if parts[0].lower() == "mods" and len(parts) >= 2:
-        folder = parts[1]
-    elif parts[0].lower() in ("dlc", "data"):
+    parts = [x for x in p.split("/") if x]
+    lower = [x.lower() for x in parts]
+    if "mods" in lower:
+        idx = lower.index("mods")
+        if idx + 1 >= len(parts):
+            return None
+        folder = parts[idx + 1]
+        return folder.lower() if folder.lower().startswith("mod") else None
+    if "dlc" in lower or "data" in lower:
         # dlc/ payload is not gated by mods.settings entries.
         return None
-    else:
-        folder = parts[0]
+    folder = parts[0]
     if not folder.lower().startswith("mod"):
         return None
     return folder.lower()
