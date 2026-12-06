@@ -615,7 +615,7 @@ class _ShellSession:
     def run(self) -> int:
         """Run the REPL until quit or end of input. Always exits 0."""
         self._splash()
-        self._emit(
+        self.console.print(
             "[dim]Type[/dim] [cyan]/help[/cyan] [dim]for commands,"
             " [cyan]/quit[/cyan] [dim]to exit.[/dim]"
         )
