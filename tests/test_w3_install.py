@@ -72,14 +72,37 @@ def test_read_mods_settings_missing_and_defaults(tmp_path: Path):
 
 def test_ensure_mods_enabled_writes_only_changes(tmp_path: Path):
     p = tmp_path / "mods.settings"
-    write_mods_settings(p, {"modgfp_full": False})
-    changed = ensure_mods_enabled(p, ["modgfp_full", "modmvgs"])
-    assert set(changed) == {"modgfp_full", "modmvgs"}
+    write_mods_settings(p, {"modgfp_full": True})
+    enabled, left = ensure_mods_enabled(p, ["modgfp_full", "modmvgs"])
+    assert enabled == ["modmvgs"]
+    assert left == []
     got = read_mods_settings(p)
     assert got["modgfp_full"] is True
     assert got["modmvgs"] is True
     # second call is a no-op
-    assert ensure_mods_enabled(p, ["modgfp_full", "modmvgs"]) == []
+    enabled2, left2 = ensure_mods_enabled(p, ["modgfp_full", "modmvgs"])
+    assert enabled2 == []
+    assert left2 == []
+
+
+def test_ensure_mods_enabled_leaves_game_rejects_alone(tmp_path: Path):
+    """Game wrote Enabled=false; deploy must not re-enable on every run.
+
+    Reject-memory without a hardcoded list: the game is the oracle.
+    """
+    p = tmp_path / "mods.settings"
+    write_mods_settings(p, {"modmvgs": False, "modgfp_full": True})
+    enabled, left = ensure_mods_enabled(p, ["modmvgs", "modgfp_full", "modnew"])
+    assert enabled == ["modnew"]
+    assert left == ["modmvgs"]
+    got = read_mods_settings(p)
+    assert got["modmvgs"] is False  # left off
+    assert got["modnew"] is True
+
+    # explicit retry re-enables
+    enabled2, left2 = ensure_mods_enabled(p, ["modmvgs"], force_keys=["modmvgs"])
+    assert enabled2 == ["modmvgs"]
+    assert left2 == []
 
 
 def test_deployed_but_disabled(tmp_path: Path):

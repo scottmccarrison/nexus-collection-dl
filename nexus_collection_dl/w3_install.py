@@ -140,18 +140,40 @@ def deployed_mod_keys(dest_paths: Iterable[str]) -> set[str]:
     return keys
 
 
-def ensure_mods_enabled(path: Path, keys: Iterable[str]) -> list[str]:
-    """Set Enabled=true for each key. Returns the keys that changed."""
+def ensure_mods_enabled(
+    path: Path,
+    keys: Iterable[str],
+    *,
+    force_keys: Iterable[str] | None = None,
+) -> tuple[list[str], list[str]]:
+    """Enable mods in mods.settings, leaving the game's rejects alone.
+
+    A key that is currently ``Enabled=false`` stays off unless it is named
+    in ``force_keys``. The game writes that flag when it refuses a mod
+    (Mod Verification dialog); re-enabling it on every deploy re-litigates
+    the same failure and re-shows the same dialog. Absent keys (new mods)
+    are enabled.
+
+    Returns ``(enabled_now, left_disabled)``.
+    """
     wanted = {k.lower() for k in keys if k}
+    force = {k.lower() for k in (force_keys or []) if k}
     if not wanted:
-        return []
+        return [], []
     current = read_mods_settings(path)
-    changed = [k for k in sorted(wanted) if current.get(k) is not True]
-    for k in changed:
-        current[k] = True
-    if changed:
+    enabled_now: list[str] = []
+    left_disabled: list[str] = []
+    for k in sorted(wanted):
+        state = current.get(k)
+        if state is False and k not in force:
+            left_disabled.append(k)
+            continue
+        if state is not True:
+            current[k] = True
+            enabled_now.append(k)
+    if enabled_now:
         write_mods_settings(path, current)
-    return changed
+    return enabled_now, left_disabled
 
 
 def deployed_but_disabled(settings: dict[str, bool], keys: Iterable[str]) -> list[str]:
@@ -300,16 +322,21 @@ def post_deploy(
     contributed_by_mod: dict[str, list[str]] | None = None,
     game_domain: str = "witcher3",
     merged_script_ids: Iterable[str] | None = None,
+    force_enable: Iterable[str] | None = None,
 ) -> list[str]:
     """W3 install-layer follow-through after files are on disk.
 
-    Enables every deployed mod in mods.settings and returns warnings for
-    the gaps that would otherwise fail silently in game:
+    Enables deployed mods in mods.settings, leaving the game's rejects
+    (``Enabled=false``) alone, and returns warnings for the gaps that
+    would otherwise fail silently in game:
+    - mods the game previously rejected (left disabled on purpose)
     - script-relative collisions still unmerged (need Script Merger)
-    - precompiled.rsblob built for a different game run
+    - precompiled.rsblob that could not be verified
 
     ``merged_script_ids`` are collision keys the deploy merge already
     resolved; those must not be reported as "run Script Merger".
+    ``force_enable`` re-enables specific keys the game (or user) turned
+    off, for an explicit retry.
     """
     warnings: list[str] = []
     dests = list(dest_paths)
@@ -319,18 +346,28 @@ def post_deploy(
     settings_path = mods_settings_path(prefix=prefix, game_domain=game_domain)
     if settings_path is not None and keys:
         try:
-            changed = ensure_mods_enabled(settings_path, keys)
+            enabled_now, left_disabled = ensure_mods_enabled(
+                settings_path, keys, force_keys=force_enable
+            )
         except OSError as e:
             from .errmsg import exception_reason
             warnings.append(
                 "could not write mods.settings "
                 f"({exception_reason(e)})"
             )
-            changed = []
-        if changed:
+            enabled_now, left_disabled = [], []
+        if enabled_now:
             warnings.append(
-                f"enabled {len(changed)} mod(s) in mods.settings "
-                f"({', '.join(changed[:5])}{'...' if len(changed) > 5 else ''})"
+                f"enabled {len(enabled_now)} mod(s) in mods.settings "
+                f"({', '.join(enabled_now[:5])}{'...' if len(enabled_now) > 5 else ''})"
+            )
+        if left_disabled:
+            warnings.append(
+                f"left disabled (game or user turned these off): "
+                f"{', '.join(left_disabled[:8])}"
+                f"{'...' if len(left_disabled) > 8 else ''}. "
+                "Deploy will not re-enable them. Re-enable in Options > Mods "
+                "or pass --force-enable <mod> to retry."
             )
     elif keys and settings_path is None:
         warnings.append(

@@ -764,6 +764,12 @@ def load_order(ctx: click.Context, mods_dir: Path) -> None:
 )
 @click.option("--copy", "use_copy", is_flag=True, help="Copy files instead of symlinking")
 @click.option("--dry-run", is_flag=True, help="Show what would be deployed without doing it")
+@click.option(
+    "--force-enable",
+    "force_enable",
+    multiple=True,
+    help="Re-enable a W3 mod the game turned off (mods.settings key or folder name)",
+)
 @click.pass_context
 def deploy(
     ctx: click.Context,
@@ -772,6 +778,7 @@ def deploy(
     prefix: Path | None,
     use_copy: bool,
     dry_run: bool,
+    force_enable: tuple[str, ...],
 ) -> None:
     """
     Deploy mods from staging directory to game directory.
@@ -924,6 +931,7 @@ def deploy(
             use_copy=use_copy,
             on_progress=on_progress,
             on_file_progress=on_file_progress,
+            force_enable=list(force_enable),
         )
     except (StateError, NexusAPIError, DeployError) as e:
         line.close()

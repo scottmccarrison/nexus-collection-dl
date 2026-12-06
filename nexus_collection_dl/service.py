@@ -2544,6 +2544,7 @@ class ModManagerService:
         use_copy: bool = False,
         on_progress: ProgressCallback | None = None,
         on_file_progress: "Callable[[int, int, str], None] | None" = None,
+        force_enable: list[str] | None = None,
     ) -> DeployResult:
         """Deploy mods from staging to game directory.
 
@@ -2973,6 +2974,7 @@ class ModManagerService:
                     contributed_by_mod=contributed,
                     game_domain=game_domain or "witcher3",
                     merged_script_ids=merged_ids,
+                    force_enable=force_enable,
                 )
                 if merged_written:
                     w3_warnings.insert(
