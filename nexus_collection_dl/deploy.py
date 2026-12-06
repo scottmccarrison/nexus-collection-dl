@@ -298,7 +298,21 @@ def classify_file(rel_path: Path, game_domain: str) -> tuple[str, Path] | None:
     # W3 mod zips ship the game's own layout (bin/, Mods/, mods/, dlc/) and
     # the game reads those from the install root. There is no Data/ layer;
     # the Bethesda default would file everything under game_dir/Data/.
+    # Two extra wrinkle: bare modX/dlcX folders (author expects a drop into
+    # Mods/ or dlc/) and case splits (mods vs Mods) on a case-sensitive fs.
     if _is_witcher3_game(game_domain):
+        if len(parts) < 2:
+            return ("root", rel_path)
+        top_lower = parts[0].lower()
+        rest = Path(*parts[1:])
+        if top_lower == "mods":
+            return ("root", Path("Mods") / rest)
+        if top_lower == "dlc":
+            return ("root", Path("dlc") / rest)
+        if top_lower.startswith("mod") and top_lower != "mod":
+            return ("root", Path("Mods") / rel_path)
+        if top_lower.startswith("dlc"):
+            return ("root", Path("dlc") / rel_path)
         return ("root", rel_path)
 
     # ── BG3-specific handling ──────────────────────────────────────────────────

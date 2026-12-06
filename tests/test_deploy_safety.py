@@ -1775,3 +1775,82 @@ def test_witcher3_files_land_at_game_root_not_data(env):
     assert (env.game / "bin/x64_dx12/winmm.dll").read_bytes() == b"dll"
     assert (env.game / "Mods/modExample/content/blob0.bundle").read_bytes() == b"bundle"
     assert not (env.game / "Data").exists()
+
+
+def test_witcher3_bare_mod_folder_routes_under_mods(env):
+    """A bare modX/ folder at archive root lands under Mods/, not the game root.
+
+    Community zips ship two shapes: Mods/modX/ (prefix included) and
+    modX/ (author expects you to drop it into Mods/). A bare folder at
+    the game root is never scanned by the loader.
+    """
+    from nexus_collection_dl.deploy import classify_files
+
+    _src(env, "modSellGuard/content/blob0.bundle", b"bundle")
+    _src(env, "modYenneferEyesTS3000_v2/content/texture.cache", b"tex")
+
+    plan = classify_files(env.staging, "witcher3")
+    assert plan.data_files == []
+    dests = sorted(dest.as_posix() for _src_p, dest in plan.game_root_files)
+    assert dests == [
+        "Mods/modSellGuard/content/blob0.bundle",
+        "Mods/modYenneferEyesTS3000_v2/content/texture.cache",
+    ], dests
+
+
+def test_witcher3_bare_dlc_folder_routes_under_dlc(env):
+    """A bare dlcX/ folder at archive root lands under dlc/, not the game root."""
+    from nexus_collection_dl.deploy import classify_files
+
+    _src(env, "dlcArdBombs/content/blob0.bundle", b"bundle")
+    _src(env, "dlcTweaksCollection/content/blob0.bundle", b"bundle")
+
+    plan = classify_files(env.staging, "witcher3")
+    assert plan.data_files == []
+    dests = sorted(dest.as_posix() for _src_p, dest in plan.game_root_files)
+    assert dests == [
+        "dlc/dlcArdBombs/content/blob0.bundle",
+        "dlc/dlcTweaksCollection/content/blob0.bundle",
+    ], dests
+
+
+def test_witcher3_normalizes_mods_and_dlc_case(env):
+    """mods/ and DLC/ prefixes normalize to Mods/ and dlc/.
+
+    /mnt/games is ext4 (case-sensitive) while mod packaging mixes
+    Mods/mods and dlc/DLC. An empty leftover `mods/` dir can shadow
+    `Mods/` under Wine's case-insensitive lookup.
+    """
+    from nexus_collection_dl.deploy import classify_files
+
+    _src(env, "mods/modExample/content/blob0.bundle", b"bundle")
+    _src(env, "DLC/dlcExample/content/blob0.bundle", b"bundle")
+
+    plan = classify_files(env.staging, "witcher3")
+    assert plan.data_files == []
+    dests = sorted(dest.as_posix() for _src_p, dest in plan.game_root_files)
+    assert dests == [
+        "Mods/modExample/content/blob0.bundle",
+        "dlc/dlcExample/content/blob0.bundle",
+    ], dests
+
+
+def test_witcher3_root_files_and_prefixed_folders_untouched(env):
+    """bin/ and already-prefixed Mods/ paths stay as authored.
+
+    Root-level files (not under a folder) must not be swept into
+    Mods/ just because their name starts with mod.
+    """
+    from nexus_collection_dl.deploy import classify_files
+
+    _src(env, "bin/x64_dx12/winmm.dll", b"dll")
+    _src(env, "Mods/modExample/content/blob0.bundle", b"bundle")
+    _src(env, "modReadmeish.txt", b"not a folder")
+
+    plan = classify_files(env.staging, "witcher3")
+    assert plan.data_files == []
+    dests = sorted(dest.as_posix() for _src_p, dest in plan.game_root_files)
+    assert "bin/x64_dx12/winmm.dll" in dests
+    assert "Mods/modExample/content/blob0.bundle" in dests
+    # Root-level file with a mod-like name is not a folder to route.
+    assert not any(d.startswith("Mods/modReadmeish") for d in dests), dests
