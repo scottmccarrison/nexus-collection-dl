@@ -201,3 +201,34 @@ def test_duplicate_copies_groups_and_reids_launch(tmp_path, monkeypatch):
     assert p["launch_configs"][0]["id"] == 1
     assert p["launch_configs"][1]["id"] == 2
     assert p["default_launch"] == "skse"
+
+
+def test_steam_launch_config_records_app_id(tmp_path, monkeypatch):
+    """VALUE for a steam config is the app id and must be recorded.
+
+    launch resolves the Steam app id from the config first; without it
+    the built-in table has to know the game. W3 dogfood hit both gaps.
+    """
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from nexus_collection_dl.launch import add_launch_config
+    from nexus_collection_dl.profiles import create_profile, get_profile
+
+    pid = create_profile("t", game="witcher3")
+    lc_id = add_launch_config(pid, "steam", "steam", loader="292030")
+    assert lc_id == 1
+    lc = get_profile(pid)["launch_configs"][0]
+    assert lc["kind"] == "steam"
+    assert lc["app_id"] == "292030"
+
+
+def test_steam_app_ids_knows_witcher3():
+    """Witcher 3 is a supported game: app id lookup must not come up empty.
+
+    An empty lookup is not just a launch failure: proton-prefix detection
+    keys off the same table, so deploy cannot find its Wine prefix either.
+    """
+    from nexus_collection_dl.launch import _steam_app_id_for
+    from nexus_collection_dl.steam import STEAM_APP_IDS
+
+    assert STEAM_APP_IDS.get("witcher3") == "292030"
+    assert _steam_app_id_for("witcher3") == 292030
