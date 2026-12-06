@@ -77,7 +77,7 @@ def read_mods_settings(path: Path) -> dict[str, bool]:
     out: dict[str, bool] = {}
     current: str | None = None
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
         return {}
     for raw in text.splitlines():
@@ -103,7 +103,7 @@ def write_mods_settings(path: Path, settings: dict[str, bool]) -> None:
         lines.append(f"Enabled={'true' if enabled else 'false'}")
         lines.append("")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes("\r\n".join(lines).encode("ascii"))
+    path.write_bytes("\r\n".join(lines).encode("utf-8"))
 
 
 def mod_settings_key(dest_or_folder: str) -> str | None:
@@ -119,12 +119,18 @@ def mod_settings_key(dest_or_folder: str) -> str | None:
         return None
     parts = [x for x in p.split("/") if x]
     lower = [x.lower() for x in parts]
+    for idx in range(len(lower) - 1, -1, -1):
+        if lower[idx] != "mods":
+            continue
+        if idx + 1 < len(parts):
+            folder = parts[idx + 1]
+            if folder.lower().startswith("mod") or folder.lower().startswith("dlc"):
+                return folder.lower() if folder.lower().startswith("mod") else None
     if "mods" in lower:
-        idx = lower.index("mods")
-        if idx + 1 >= len(parts):
-            return None
-        folder = parts[idx + 1]
-        return folder.lower() if folder.lower().startswith("mod") else None
+        idx = len(lower) - 1 - lower[::-1].index("mods")
+        if idx + 1 < len(parts):
+            folder = parts[idx + 1]
+            return folder.lower() if folder.lower().startswith("mod") else None
     if "dlc" in lower or "data" in lower:
         # dlc/ payload is not gated by mods.settings entries.
         return None
@@ -258,7 +264,7 @@ def steam_buildid(game_domain: str, steam_root: Path | None = None) -> str | Non
         if not manifest.is_file():
             continue
         try:
-            text = manifest.read_text(encoding="utf-8", errors="replace")
+            text = manifest.read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
             continue
         m = re.search(r'"buildid"\s+"(\d+)"', text)
@@ -288,7 +294,7 @@ def save_buildid(prefix: Path | None = None, game_domain: str = "witcher3") -> s
     try:
         import json
 
-        data = json.loads(newest.read_text(encoding="utf-8", errors="replace"))
+        data = json.loads(newest.read_text(encoding="utf-8-sig", errors="replace"))
     except (OSError, ValueError):
         return None
     meta = data.get("saveMetadata") or {}

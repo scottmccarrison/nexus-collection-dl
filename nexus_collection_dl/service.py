@@ -2962,12 +2962,46 @@ class ModManagerService:
                     for f in result.deployed
                     if getattr(f, "kind", "mod") == "mod"
                 ]
-                merge_report, merged_written = merge_plan_scripts(
-                    vanilla_root=Path(game_dir) / "content" / "content0",
-                    file_pairs=file_pairs,
-                    mods_dir=Path(game_dir) / "Mods",
-                )
+                try:
+                    merge_report, merged_written = merge_plan_scripts(
+                        vanilla_root=Path(game_dir) / "content" / "content0",
+                        file_pairs=file_pairs,
+                        mods_dir=Path(game_dir) / "Mods",
+                    )
+                except (OSError, UnicodeDecodeError, ValueError) as e:
+                    from .w3_merge import MergeReport as _MergeReport
+
+                    merge_report = _MergeReport()
+                    merged_written = []
+                    deploy_warnings = list(deploy_warnings) + [
+                        "script merge aborted: " + exception_reason(e)
+                    ]
                 merged_ids = {o.script_id for o in merge_report.clean}
+                # Track the meta-mod so undeploy removes it. It is written
+                # into the game dir like any other mod payload.
+                if merged_written:
+                    from .deploy import prepare_deploy
+
+                    mods_root = Path(game_dir)
+                    for written_path in merged_written:
+                        dest_str = str(Path(written_path))
+                        try:
+                            record, _current = prepare_deploy(
+                                Path(written_path),
+                                Path(written_path),
+                                "copy",
+                                mods_root,
+                                backups,
+                                prior=ownership.get(dest_str),
+                                kind="mod",
+                            )
+                            ownership[dest_str] = record
+                        except (OSError, DeployError) as e:
+                            deploy_warnings = list(deploy_warnings) + [
+                                f"merged file tracking: {exception_reason(e)}"
+                            ]
+                    state.deployed_files = list(ownership.values())
+                    state.save()
                 w3_warnings = w3_post_deploy(
                     prefix=prefix,
                     dest_paths=dests,

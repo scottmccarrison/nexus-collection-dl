@@ -280,18 +280,18 @@ def test_health_warns_unmerged_script_conflicts(tmp_path: Path):
         "modB": ["Mods/modB/content/scripts/game/player/r4Player.ws"],
     }
     findings = health_findings(
-        prefix=None, dest_by_mod=dest_by_mod, game_dir=tmp_path / "game"
+        prefix=tmp_path / "prefix", dest_by_mod=dest_by_mod, game_dir=tmp_path / "game"
     )
     assert any(
         f[0] == "WARN" and "not merged" in f[2] for f in findings
     ), findings
 
 
-def test_health_does_not_flag_rsblob_build_tokens():
+def test_health_does_not_flag_rsblob_build_tokens(tmp_path: Path):
     """Three blob tokens load on one install; token != predictive."""
     from nexus_collection_dl.w3_install import health_findings
 
-    findings = health_findings(prefix=None, dest_by_mod={}, staging_by_mod={})
+    findings = health_findings(prefix=tmp_path / "prefix", dest_by_mod={}, staging_by_mod={})
     assert not any("precompiled" in f[1].lower() for f in findings)
     assert not any("build" in f[2].lower() and "compiled" in f[2].lower() for f in findings)
 
