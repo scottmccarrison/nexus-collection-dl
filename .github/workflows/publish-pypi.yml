@@ -1,4 +1,5 @@
-# Publish to PyPI when a GitHub release is published.
+# Publish to PyPI. Triggered by a GitHub release (normal path) or
+# workflow_dispatch (manual, e.g. first 0.6.1 upload without a fake release).
 #
 # Auth: PyPI Trusted Publisher on pypi.org (this workflow, environment
 # pypi), or secret PYPI_API_TOKEN as fallback.
@@ -7,6 +8,7 @@ name: Publish to PyPI
 on:
   release:
     types: [published]
+  workflow_dispatch:
 
 permissions:
   contents: read
