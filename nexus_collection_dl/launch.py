@@ -6,6 +6,7 @@ A profile carries one or more launch configs (steam, skse, custom).
 
 from __future__ import annotations
 
+import os
 import shlex
 import subprocess
 import sys
@@ -246,8 +247,16 @@ def _plugin_enable_warnings(profile: dict) -> list[str]:
                         f"{name} is deployed but inactive in Plugins.txt; "
                         "it will not load. Run "
                         f"'nexus-dl profiles use {profile.get('name', '')}' "
-                        "to rewrite the plugin list."
+                        "to rewrite and lock the plugin list."
                     )
+        # writable Plugins.txt on Skyrim is the 1.6.1130+ strip vector
+        if game.replace("-", "").replace("_", "") in (
+            "skyrimspecialedition", "skyrim", "skyrimse",
+        ) and dest.is_file() and os.access(dest, os.W_OK):
+            warnings.append(
+                "Plugins.txt is writable; Skyrim 1.6.1130+ can uncheck every "
+                "plugin on launch. Redeploy to lock it read-only."
+            )
         return warnings
     except Exception:
         return []
