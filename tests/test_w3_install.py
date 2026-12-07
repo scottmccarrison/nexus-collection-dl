@@ -319,3 +319,45 @@ def test_asi_override_reports_missing_prefix():
     changed, err = ensure_asi_override(prefix=None, dll_name="winmm", game_domain="not-a-game")
     assert changed is False
     assert err
+
+
+def test_detect_asi_loader_requires_sibling_asi():
+    """A proxy DLL in bin/ without a sibling .asi is not an ASI loader."""
+    from nexus_collection_dl.w3_install import detect_asi_loader
+
+    assert detect_asi_loader(
+        ["bin/x64_dx12/winmm.dll", "bin/x64_dx12/GFP.asi"]
+    ) == "winmm.dll"
+    # .asi lives elsewhere; do not treat bin/winmm.dll as the loader
+    assert detect_asi_loader(
+        ["bin/x64_dx12/winmm.dll", "Mods/modX/content/helper.asi"]
+    ) is None
+
+
+def test_write_mods_settings_skips_forged_section_keys(tmp_path: Path):
+    from nexus_collection_dl.w3_install import read_mods_settings, write_mods_settings
+
+    path = tmp_path / "mods.settings"
+    write_mods_settings(
+        path,
+        {
+            "moda": True,
+            "evil]\n[modb": False,
+            "mod with space": True,
+        },
+    )
+    text = path.read_text(encoding="utf-8")
+    assert "[moda]" in text
+    assert "modb" not in text
+    assert "mod with space" not in text
+    data = read_mods_settings(path)
+    assert data == {"moda": True}
+
+
+def test_asi_override_returns_error_when_no_prefix(monkeypatch):
+    from nexus_collection_dl import w3_install
+
+    monkeypatch.setattr(w3_install, "find_proton_prefix", lambda d="witcher3": None)
+    changed, err = w3_install.ensure_asi_override(None, dll_name="winmm")
+    assert changed is False
+    assert err

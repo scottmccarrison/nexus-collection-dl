@@ -52,7 +52,9 @@ W3 modding has a few rules that are not obvious from the Nexus page.
 
 **Game generation.** Mods are tagged for Classic (1.32), Next-Gen (4.x), or Remastered (5.x). On a Remastered install, prefer Remastered-tagged collections. Classic mods often fail to compile or merge cleanly against 5.x scripts; nexus-dl will warn and leave those files unmerged rather than ship a broken merge.
 
-**Script conflicts.** If two mods replace the same game script, deploy merges them into `Mods/mod0000_nexusdl_merged`. Check `nexus-dl health` - it reports which conflicts are merged and which still need Script Merger.
+**Script conflicts.** If two mods replace the same game script, deploy merges them into `Mods/mod0000_nexusdl_merged`. Clean merges only; a conflict is left alone rather than shipped with markers. Same-generation Remastered mods that edit different parts of a file usually merge. Classic-era mods against a 5.x game often do not (the vanilla text drifted). Check `nexus-dl health` - it reports which conflicts are merged and which still need Script Merger. One mod still wins an unmerged collision at load time, so some mods can be inert until that file is merged.
+
+**First boot after deploy.** The game recompiles its script cache after script changes. The first launch can look stuck on the loading screen for several minutes while that finishes. Force-killing mid-compile leaves the cache dirty; wait, or kill and relaunch once if it exceeds ten minutes.
 
 **ASI loader mods.** Some mods (first person, certain utilities) use a proxy DLL (`winmm.dll` next to `*.asi`). On Proton the game will load Wine's builtin DLL instead unless you override it:
 
@@ -156,16 +158,24 @@ The tool generates `Plugins.txt` from the collection's manifest order. For Bethe
 
 The tool checks GitHub for newer versions on every command. In the shell, `/update` shows the current version and how to upgrade.
 
-**Upgrade:**
+**Upgrade** (installed from PyPI):
 
 ```bash
-uv tool install --from git+https://github.com/scottmccarrison/nexus-collection-dl@main nexus-collection-dl --force
+uv tool upgrade nexus-collection-dl
+# or
+pip install -U nexus-collection-dl
 ```
 
-**Downgrade** (replace `0.4.0` with the version you want):
+If you installed from git, `uv tool upgrade` stays on that git source. Switch to the PyPI package with:
 
 ```bash
-uv tool install --from git+https://github.com/scottmccarrison/nexus-collection-dl@v0.4.0 nexus-collection-dl --force
+uv tool install nexus-collection-dl --force
+```
+
+**Downgrade** (replace `0.6.1` with the version you want):
+
+```bash
+uv tool install nexus-collection-dl==0.6.1
 ```
 
 Config, handler mappings, and collection state survive both. Features from a newer version are unavailable in an older one.
