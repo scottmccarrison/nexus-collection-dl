@@ -835,3 +835,68 @@ def test_shell_bug_no_browser_shows_url(tmp_path, monkeypatch):
     shell._cmd_bug("Title Desc here")
     output = shell.console.file.getvalue()
     assert "https://github.com" in output, output
+
+
+def test_use_profile_leaves_other_games_deployed(tmp_path, monkeypatch):
+    """Switching Skyrim profiles must not undeploy a Witcher 3 playthrough."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from nexus_collection_dl.profiles import (
+        create_profile,
+        use_profile,
+    )
+
+    root = tmp_path / "collections"
+    root.mkdir()
+
+    skyrim = root / "Skyrim Mod"
+    skyrim.mkdir()
+    (skyrim / "Data").mkdir()
+    (skyrim / "Data" / "m.esp").write_text("x")
+    (skyrim / ".nexus-state.json").write_text(json.dumps({
+        "collection_url": "s", "collection_name": "Skyrim Mod",
+        "collection_revision": 1, "game_domain": "skyrimspecialedition",
+        "mods": {"1": {"mod_id": 1, "name": "M", "file_id": 1,
+                        "filename": "m.zip", "version": "1", "phase": 0,
+                        "enabled": True, "optional": False,
+                        "contributed_files": ["Data/m.esp"], "requirements": []}},
+        "tombstones": {},
+    }))
+
+    w3 = root / "W3 Playthrough"
+    w3.mkdir()
+    (w3 / "Mods").mkdir()
+    (w3 / "Mods" / "modX").mkdir()
+    (w3 / "Mods" / "modX" / "a.ws").write_text("x")
+    (w3 / ".nexus-state.json").write_text(json.dumps({
+        "collection_url": "w", "collection_name": "W3 Playthrough",
+        "collection_revision": 1, "game_domain": "witcher3",
+        "mods": {"1": {"mod_id": 1, "name": "M", "file_id": 1,
+                        "filename": "m.zip", "version": "1", "phase": 0,
+                        "enabled": True, "optional": False,
+                        "contributed_files": ["Mods/modX/a.ws"], "requirements": []}},
+        "tombstones": {},
+    }))
+
+    skyrim_game = tmp_path / "skyrim"
+    w3_game = tmp_path / "w3"
+    for g in (skyrim_game, w3_game):
+        g.mkdir()
+        (g / "pfx" / "drive_c" / "users" / "steamuser").mkdir(parents=True)
+
+    # Deploy the W3 playthrough first.
+    w3_prof = create_profile("w3", game="witcher3", game_dir=str(w3_game))
+    # use_profile deploys by collection name; point it at W3 Playthrough
+    from nexus_collection_dl.profiles import add_to_profile
+    add_to_profile(w3_prof, "collection", "W3 Playthrough")
+    r0 = use_profile(w3_prof, collections_root=root, game_dir=w3_game)
+    assert r0["deployed"] > 0, r0
+    assert (w3_game / "Mods" / "modX" / "a.ws").exists()
+
+    # Switch to a Skyrim profile: W3 files must stay.
+    sky_prof = create_profile("sky", game="skyrimspecialedition", game_dir=str(skyrim_game))
+    add_to_profile(sky_prof, "collection", "Skyrim Mod")
+    r1 = use_profile(sky_prof, collections_root=root, game_dir=skyrim_game)
+    assert (w3_game / "Mods" / "modX" / "a.ws").exists(), (
+        "Skyrim profile switch removed a W3 playthrough file"
+    )
+    assert (skyrim_game / "Data" / "m.esp").exists(), r1
