@@ -2913,6 +2913,25 @@ class ModManagerService:
                             root=prefix, backups=backups, journal=journal,
                             ownership=ownership,
                         )
+                        from .deploy import verify_plugins_txt_enabled
+
+                        expected = [
+                            line.strip().lstrip("*")
+                            for line in plugins_src.read_text().splitlines()
+                            if line.strip()
+                            and not line.strip().startswith("#")
+                            and line.strip().lstrip("*").lower().endswith(
+                                (".esp", ".esm", ".esl")
+                            )
+                        ]
+                        missing = verify_plugins_txt_enabled(plugins_dest, expected)
+                        if missing:
+                            deploy_warnings = list(deploy_warnings) + [
+                                (
+                                    "plugins.txt written but these are not starred "
+                                    f"(they will not load): {', '.join(missing[:8])}"
+                                )
+                            ]
                     except (DeployError, OSError) as e:
                         result.errors.append(f"plugins.txt: {exception_reason(e)}")
                 ini_path = get_game_ini_path(prefix, game_domain)

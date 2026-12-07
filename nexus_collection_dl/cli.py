@@ -3397,3 +3397,5 @@ def launch_cmd(ctx: click.Context, profile_id: str, config: str | None) -> None:
         _fail(ctx, e)
     console.print(f"[green]Launched:[/green] {' '.join(result['command'])}")
     console.print(f"  pid: {result['pid']}  config: {result['config']}")
+    for warn in result.get("warnings") or []:
+        console.print(f"[yellow]Warning:[/yellow] {warn}")

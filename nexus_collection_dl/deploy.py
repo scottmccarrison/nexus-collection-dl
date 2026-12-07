@@ -22,7 +22,7 @@ import os
 import re
 import stat
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -2204,6 +2204,36 @@ def write_plugins_txt(
     return deploy_tracked_copy(
         src, Path(dest), root, backups, journal, ownership, kind="plugins"
     )
+
+
+def verify_plugins_txt_enabled(
+    dest: Path, expected: Iterable[str]
+) -> list[str]:
+    """Return expected plugin names that are not starred in Plugins.txt.
+
+    Skyrim-style lists mark an active plugin with a leading ``*``. A
+    plugin that is deployed and listed without the star will not load.
+    """
+    if not dest.is_file():
+        return list(expected)
+    active: set[str] = set()
+    listed: set[str] = set()
+    for line in dest.read_text(encoding="utf-8", errors="replace").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s.startswith("*"):
+            active.add(s[1:].strip().lower())
+        else:
+            listed.add(s.lower())
+    out = []
+    for name in expected:
+        n = (name or "").strip()
+        if not n:
+            continue
+        if n.lower() not in active:
+            out.append(n)
+    return out
 
 
 def build_game_ini_content(ini_path: Path, game_domain: str) -> str | None:
