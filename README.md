@@ -154,6 +154,12 @@ Premium users download directly through the API. Free users register a pending d
 
 The tool generates `Plugins.txt` from the collection's manifest order. For Bethesda games (Skyrim, Fallout, Starfield), it also writes the `*Custom.ini` needed for mods to load. With `libloot` installed, plugins are LOOT-sorted instead of using manifest order.
 
+**Skyrim 1.6.1130+ plugin enables.** That game build can uncheck every plugin on launch (Vortex and MO2 users hit the same bug). Files in `Data/` are not enough: a plugin listed in `Plugins.txt` without a leading `*` will not load. After deploy, nexus-dl writes `*` entries and locks `Plugins.txt` read-only. Unlock the file only if you need the in-game Creations menu to change the list, then run deploy again to re-lock. `nexus-dl health` reports plugins that are deployed but inactive.
+
+**Engine Fixes.** If `Data/SKSE/Plugins/EngineFixes.toml` is present, deploy sets `EnableAchievementsWithMods = false` (that hook can put 1.6.1130+ into a state that disables all plugins). It also sets `SaveAddedSoundCategories` and `SaveScreenshots` to false. Change those lines yourself only if you know you need them.
+
+**If a house or quest looks vanilla**, the plugin is probably not enabled. Check `nexus-dl health` ("Plugin enable") before blaming the mod.
+
 ## Upgrading and downgrading
 
 The tool checks GitHub for newer versions on every command. In the shell, `/update` shows the current version and how to upgrade.

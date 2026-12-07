@@ -2236,6 +2236,138 @@ def verify_plugins_txt_enabled(
     return out
 
 
+def lock_plugins_txt(dest: Path) -> bool:
+    """Make Plugins.txt read-only so Skyrim AE cannot uncheck every plugin.
+
+    1.6.1130+ is known to rewrite the list without ``*`` on launch (same
+    bug Vortex/MO2 users hit). A read-only file is the community
+    workaround. Returns True when the file is unwritable afterwards.
+    """
+    dest = Path(dest)
+    if not dest.is_file():
+        return False
+    try:
+        mode = dest.stat().st_mode
+        os.chmod(dest, mode & ~0o222)
+    except OSError:
+        return not os.access(dest, os.W_OK)
+    return not os.access(dest, os.W_OK)
+
+
+def unlock_plugins_txt(dest: Path) -> bool:
+    """Restore write permission so we can replace Plugins.txt."""
+    dest = Path(dest)
+    if not dest.is_file():
+        return True
+    try:
+        mode = dest.stat().st_mode
+        os.chmod(dest, mode | 0o200)
+    except OSError:
+        return os.access(dest, os.W_OK)
+    return os.access(dest, os.W_OK)
+
+
+def plugins_txt_is_locked(dest: Path) -> bool:
+    dest = Path(dest)
+    return dest.is_file() and not os.access(dest, os.W_OK)
+
+
+# SKSE "Engine Fixes" on 1.6.1130+ can put the engine into a state that
+# disables every plugin. Nexus staff documented the trigger: the
+# achievements hook. Auto-fix the config when the mod is present.
+_ENGINE_FIXES_REL = Path("Data") / "SKSE" / "Plugins" / "EngineFixes.toml"
+_ENGINE_FIXES_KEYS = {
+    "EnableAchievementsWithMods": "false",
+    "SaveAddedSoundCategories": "false",
+    "SaveScreenshots": "false",
+}
+
+
+def ensure_engine_fixes_mods_ok(game_dir: Path) -> tuple[bool, str | None]:
+    """Force Engine Fixes settings that otherwise disable all plugins.
+
+    Returns (changed, error). Missing file is not an error. A write that
+    cannot be verified returns an error - never claim success.
+    """
+    path = Path(game_dir) / _ENGINE_FIXES_REL
+    if not path.is_file():
+        return False, None
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        return False, exception_reason(e)
+
+    changed = False
+    lines = text.splitlines()
+    out: list[str] = []
+    seen_in_patches: set[str] = set()
+    in_patches = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            in_patches = stripped.lower() == "[patches]"
+            out.append(line)
+            continue
+        if in_patches and "=" in stripped and not stripped.startswith("#"):
+            key = stripped.split("=", 1)[0].strip()
+            if key in _ENGINE_FIXES_KEYS:
+                seen_in_patches.add(key)
+                want = _ENGINE_FIXES_KEYS[key]
+                val = stripped.split("=", 1)[1].split("#", 1)[0].strip().lower()
+                if val != want:
+                    out.append(f"{key} = {want}")
+                    changed = True
+                    continue
+        out.append(line)
+    missing = [k for k in _ENGINE_FIXES_KEYS if k not in seen_in_patches]
+    if missing:
+        # Find [Patches] or add it
+        insert_at = len(out)
+        for i, line in enumerate(out):
+            if line.strip().lower() == "[patches]":
+                insert_at = i + 1
+                break
+        else:
+            out.append("")
+            out.append("[Patches]")
+            insert_at = len(out)
+        for key in missing:
+            out.insert(insert_at, f"{key} = {_ENGINE_FIXES_KEYS[key]}")
+            insert_at += 1
+            changed = True
+
+    if not changed:
+        return False, None
+    data = ("\n".join(out) + "\n").encode("utf-8")
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".enginefixes.")
+    try:
+        os.write(fd, data)
+        os.close(fd)
+        os.replace(tmp, path)
+    except OSError as e:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return False, exception_reason(e)
+    # verify
+    try:
+        check = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        return False, exception_reason(e)
+    for key, want in _ENGINE_FIXES_KEYS.items():
+        if not any(
+            line.strip().startswith(key) and want in line
+            for line in check.splitlines()
+        ):
+            return False, f"could not verify {key}"
+    return True, None
+
+
 def build_game_ini_content(ini_path: Path, game_domain: str) -> str | None:
     """Build the merged game INI content, or None for unknown games.
 

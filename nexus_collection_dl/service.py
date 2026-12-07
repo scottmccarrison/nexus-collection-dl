@@ -2908,13 +2908,18 @@ class ModManagerService:
                 plugins_dest = get_plugins_txt_dest(prefix, game_domain)
                 if plugins_dest and plugins_src.exists():
                     try:
+                        from .deploy import (
+                            lock_plugins_txt,
+                            unlock_plugins_txt,
+                            verify_plugins_txt_enabled,
+                        )
+
+                        unlock_plugins_txt(plugins_dest)
                         write_plugins_txt(
                             plugins_src, plugins_dest,
                             root=prefix, backups=backups, journal=journal,
                             ownership=ownership,
                         )
-                        from .deploy import verify_plugins_txt_enabled
-
                         expected = [
                             line.strip().lstrip("*")
                             for line in plugins_src.read_text().splitlines()
@@ -2932,8 +2937,52 @@ class ModManagerService:
                                     f"(they will not load): {', '.join(missing[:8])}"
                                 )
                             ]
+                        domain = (game_domain or "").lower().replace("-", "").replace("_", "")
+                        if domain in (
+                            "skyrimspecialedition", "skyrim", "skyrimse",
+                            "fallout4", "falloutnewvegas", "oblivion",
+                        ):
+                            locked = lock_plugins_txt(plugins_dest)
+                            if locked:
+                                deploy_warnings = list(deploy_warnings) + [
+                                    (
+                                        "Plugins.txt locked read-only. Skyrim 1.6.1130+ "
+                                        "can uncheck every plugin on launch; the lock is "
+                                        "the community workaround (same as Vortex/MO2). "
+                                        "Unlock only to change the list in-game, then "
+                                        "redeploy to re-lock."
+                                    )
+                                ]
+                            else:
+                                deploy_warnings = list(deploy_warnings) + [
+                                    (
+                                        "could not lock Plugins.txt read-only; the game "
+                                        "may uncheck plugins on launch"
+                                    )
+                                ]
                     except (DeployError, OSError) as e:
                         result.errors.append(f"plugins.txt: {exception_reason(e)}")
+                # Engine Fixes on 1.6.1130+ can disable every plugin
+                if game_dir and (game_domain or "").lower().replace("-", "").replace("_", "") in (
+                    "skyrimspecialedition", "skyrim", "skyrimse",
+                ):
+                    from .deploy import ensure_engine_fixes_mods_ok
+
+                    try:
+                        ef_changed, ef_err = ensure_engine_fixes_mods_ok(Path(game_dir))
+                    except OSError as e:
+                        ef_changed, ef_err = False, exception_reason(e)
+                    if ef_changed:
+                        deploy_warnings = list(deploy_warnings) + [
+                            (
+                                "set EnableAchievementsWithMods=false in EngineFixes.toml "
+                                "(that hook can make Skyrim 1.6.1130+ disable every plugin)"
+                            )
+                        ]
+                    elif ef_err:
+                        deploy_warnings = list(deploy_warnings) + [
+                            f"EngineFixes.toml: {ef_err}"
+                        ]
                 ini_path = get_game_ini_path(prefix, game_domain)
                 if ini_path:
                     try:
@@ -5134,16 +5183,39 @@ def _health_plugin_enablement(scan: CollectionScan) -> list[HealthCheck]:
             n for n in deployed_plugins
             if n.lower() not in active and n not in inactive
         ]
+        from .deploy import plugins_txt_is_locked
+
+        writable = dest.is_file() and os.access(dest, os.W_OK)
         if missing_star:
-            checks.append(
-                HealthCheck(
-                    "Plugin enable",
-                    "WARN",
-                    f"{coll.name}: listed but inactive (no * in Plugins.txt): "
-                    + ", ".join(missing_star[:6]),
-                    remedy="Redeploy (profiles use / deploy) to rewrite Plugins.txt with * enabled",
-                )
+            ae_strip = (
+                writable
+                and deployed_plugins
+                and len(missing_star) == len(deployed_plugins)
+                and domain in ("skyrimspecialedition", "skyrim", "skyrimse")
             )
+            if ae_strip:
+                checks.append(
+                    HealthCheck(
+                        "Plugin enable",
+                        "WARN",
+                        f"{coll.name}: all deployed plugins lost * in Plugins.txt "
+                        "(Skyrim 1.6.1130+ can uncheck every plugin on launch)",
+                        remedy=(
+                            "Redeploy so nexus-dl rewrites and locks Plugins.txt "
+                            "read-only (same workaround Vortex/MO2 users use)"
+                        ),
+                    )
+                )
+            else:
+                checks.append(
+                    HealthCheck(
+                        "Plugin enable",
+                        "WARN",
+                        f"{coll.name}: listed but inactive (no * in Plugins.txt): "
+                        + ", ".join(missing_star[:6]),
+                        remedy="Redeploy (profiles use / deploy) to rewrite Plugins.txt with * enabled",
+                    )
+                )
         if not_listed:
             checks.append(
                 HealthCheck(
@@ -5154,14 +5226,49 @@ def _health_plugin_enablement(scan: CollectionScan) -> list[HealthCheck]:
                     remedy="Redeploy so nexus-dl writes the game's plugin list",
                 )
             )
+        if (
+            domain in ("skyrimspecialedition", "skyrim", "skyrimse")
+            and dest.is_file()
+            and writable
+            and deployed_plugins
+            and not missing_star
+        ):
+            checks.append(
+                HealthCheck(
+                    "Plugin enable",
+                    "WARN",
+                    f"{coll.name}: Plugins.txt is writable; the game may uncheck "
+                    "plugins on launch (Skyrim 1.6.1130+)",
+                    remedy="Redeploy to lock Plugins.txt read-only",
+                )
+            )
         if not missing_star and not not_listed and deployed_plugins:
             checks.append(
                 HealthCheck(
                     "Plugin enable",
                     "OK",
-                    f"{coll.name}: {len(deployed_plugins)} plugin(s) enabled",
+                    f"{coll.name}: {len(deployed_plugins)} plugin(s) enabled"
+                    + (" (Plugins.txt locked)" if plugins_txt_is_locked(dest) else ""),
                 )
             )
+        # Engine Fixes achievements hook can disable every plugin on 1.6.1130+
+        if domain in ("skyrimspecialedition", "skyrim", "skyrimse") and state.game_dir:
+            ef = Path(state.game_dir) / "Data" / "SKSE" / "Plugins" / "EngineFixes.toml"
+            if ef.is_file():
+                try:
+                    ef_text = ef.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    ef_text = ""
+                if "EnableAchievementsWithMods = true" in ef_text.replace(" ", " "):
+                    checks.append(
+                        HealthCheck(
+                            "Plugin enable",
+                            "WARN",
+                            f"{coll.name}: EngineFixes.toml has EnableAchievementsWithMods=true "
+                            "(can make Skyrim 1.6.1130+ disable every plugin)",
+                            remedy="Redeploy; nexus-dl sets that line false",
+                        )
+                    )
     return checks
 
 def collect_health(
