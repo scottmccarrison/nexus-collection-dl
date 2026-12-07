@@ -354,7 +354,9 @@ def use_profile(
     deployed = 0
     undeployed = 0
 
-    # 1. Undeploy whatever is currently deployed across all collections
+    # 1. Undeploy collections for this game only. A Skyrim profile switch
+    # must not touch a deployed Witcher 3 playthrough (or vice versa).
+    target_domain = (prof.get("game") or "").lower().replace("-", "").replace("_", "")
     scan = scan_collections(root)
     for s in scan.collections:
         coll_dir = s.path
@@ -362,6 +364,9 @@ def use_profile(
             continue
         try:
             state = _load_state(coll_dir)
+            coll_domain = (getattr(state, "game_domain", "") or "").lower().replace("-", "").replace("_", "")
+            if target_domain and coll_domain and coll_domain != target_domain:
+                continue
             if state.deployed_files:
                 undeployed += svc.undeploy(coll_dir, game_dir=resolved_game)
         except Exception as e:
