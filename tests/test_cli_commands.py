@@ -130,7 +130,11 @@ def test_health_reports_checks_and_exits_zero(tmp_path):
 def test_health_human_renders_one_line_per_check(tmp_path):
     r = invoke(["health", str(tmp_path)])
     assert r.exit_code == 0
-    assert "OK" in r.output or "WARN" in r.output or "ERROR" in r.output
+    # Default screen is plain language, not OK/WARN/ERROR rows.
+    assert "All good" in r.output or "You have" in r.output
+    verbose = invoke(["health", "--verbose", str(tmp_path)])
+    assert verbose.exit_code == 0
+    assert "OK" in verbose.output or "WARN" in verbose.output or "ERROR" in verbose.output
 
 
 # --- remove ----------------------------------------------------------------

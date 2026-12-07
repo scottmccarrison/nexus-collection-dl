@@ -1995,16 +1995,23 @@ def serve() -> None:
     required=False,
     type=click.Path(exists=True, file_okay=False, path_type=Path),
 )
+@click.option(
+    "--verbose",
+    is_flag=True,
+    default=False,
+    help="Show the full technical report (labels, exception text).",
+)
 @click.pass_context
-def health(ctx: click.Context, root_dir: Path | None) -> None:
-    """Run local health checks for the tool installation.
+def health(ctx: click.Context, root_dir: Path | None, verbose: bool) -> None:
+    """Check whether the tool and your game mods are ready.
 
-    Read-only and offline. Reports API key source (never the value), nxm
-    handler state, desktop notification capability, and lock state.
+    Written for a first-time user. Each problem says what it means and
+    the exact command to run. Use --verbose for a technical report.
 
-    This is a report, not a gate: it exits 0 even when a check reports WARN
-    or ERROR. Read the per-check status rather than the exit code.
+    This is a report, not a gate: it exits 0 even when something needs
+    fixing. Read the words on screen rather than the exit code.
     """
+    from .health_format import render_health_plain
     from .service import collect_health
 
     root = root_dir or Path.cwd()
@@ -2019,11 +2026,18 @@ def health(ctx: click.Context, root_dir: Path | None) -> None:
     if not checks:
         console.print("[dim]No checks ran.[/dim]")
         return
-    for c in checks:
-        style = {"OK": "green", "WARN": "yellow", "ERROR": "red"}.get(c.status, "dim")
-        console.print(f"[{style}]{c.status}[/{style}] {c.label}: {escape(c.detail)}")
-        if c.remedy:
-            console.print(f"      [dim]{escape(c.remedy)}[/dim]")
+    for line in render_health_plain(checks, verbose=verbose):
+        if not line:
+            console.print("")
+            continue
+        if line.startswith(("All good", "Nothing to fix")):
+            console.print(f"[green]{escape(line)}[/green]")
+        elif line.startswith(("You have ", "You can ignore")):
+            console.print(f"[yellow]{escape(line)}[/yellow]")
+        elif line.startswith(("  ", "     ")) or line[:1].isdigit():
+            console.print(escape(line))
+        else:
+            console.print(escape(line))
 
 
 @main.command(name="bug-report")
