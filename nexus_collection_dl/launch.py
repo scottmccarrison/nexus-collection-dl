@@ -176,8 +176,81 @@ def launch(profile: int | str, config: int | str | None = None) -> dict:
     else:
         raise LaunchError(f"Unknown launch kind {kind!r}.")
 
+    warnings = _plugin_enable_warnings(p)
     proc = subprocess.Popen(cmd, start_new_session=True)
-    return {"pid": proc.pid, "config": lc.get("name", ""), "command": cmd}
+    return {
+        "pid": proc.pid,
+        "config": lc.get("name", ""),
+        "command": cmd,
+        "warnings": warnings,
+    }
+
+
+def _plugin_enable_warnings(profile: dict) -> list[str]:
+    """Warn when deployed Bethesda plugins are inactive in the game list.
+
+    Files on disk are not the same as enabled. Skyrim marks active
+    plugins with a leading ``*``; without it the mod will not load and
+    the house/item/quest looks vanilla.
+    """
+    game = (profile.get("game") or "").lower()
+    if game not in (
+        "skyrimspecialedition", "skyrim", "skyrimse",
+        "fallout4", "falloutnewvegas", "oblivion",
+    ):
+        return []
+    try:
+        from .config import UserConfig
+        from .deploy import get_plugins_txt_dest
+        from .service import scan_collections
+        from .steam import find_proton_prefix
+
+        cfg = UserConfig.load()
+        root = Path(cfg.collections_root)
+        prefix = find_proton_prefix(game)
+        dest = get_plugins_txt_dest(prefix, game) if prefix else None
+        if dest is None or not dest.is_file():
+            return []
+        active: set[str] = set()
+        inactive: set[str] = set()
+        for line in dest.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            name = s.removeprefix("*")
+            if s.startswith("*"):
+                active.add(name.lower())
+            elif name.lower().endswith((".esp", ".esm", ".esl")):
+                inactive.add(name.lower())
+        scan = scan_collections(root)
+        warnings: list[str] = []
+        for coll in scan.collections:
+            if (coll.game_domain or "").lower().replace("-", "") != game.replace("-", ""):
+                continue
+            state_path = coll.path / ".nexus-state.json"
+            if not state_path.is_file():
+                continue
+            data: dict = {}
+            try:
+                import json
+
+                data = json.loads(state_path.read_text())
+            except Exception:
+                data = {}
+            for rec in data.get("deployed_files") or []:
+                name = Path(str(rec.get("dest") or "")).name
+                if not name.lower().endswith((".esp", ".esm", ".esl")):
+                    continue
+                if name.lower() in inactive:
+                    warnings.append(
+                        f"{name} is deployed but inactive in Plugins.txt; "
+                        "it will not load. Run "
+                        f"'nexus-dl profiles use {profile.get('name', '')}' "
+                        "to rewrite the plugin list."
+                    )
+        return warnings
+    except Exception:
+        return []
 
 
 def _find_config(configs: list[dict], ref: int | str) -> tuple[str | None, int | None]:
