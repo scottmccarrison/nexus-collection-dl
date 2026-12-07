@@ -308,6 +308,28 @@ def _is_json(ctx: click.Context) -> bool:
     return bool(ctx.obj and ctx.obj.get("json_mode"))
 
 
+def _warn_new_conflicts(ctx: click.Context, mods_dir: Path, mod_name: str) -> None:
+    """Surface file overlaps involving the newly added mod. Non-blocking."""
+    if _is_json(ctx):
+        return
+    try:
+        from .conflicts import detect_file_overlaps
+        from .state import CollectionState
+        state = CollectionState(mods_dir)
+        state.load()
+        overlaps = detect_file_overlaps(state.mods)
+        involving = [o for o in overlaps if mod_name in o.mod_names]
+        if involving:
+            console.print(f"\n[yellow]Conflicts with other mods ({len(involving)}):[/yellow]")
+            for o in involving[:5]:
+                console.print(f"  {o.path} (winner: {o.winning_mod})")
+            if len(involving) > 5:
+                console.print(f"  ... and {len(involving) - 5} more")
+            console.print("  Run 'nexus-dl conflicts' for the full report.")
+    except Exception:  # noqa: S110
+        pass  # conflict warning is best-effort, never blocks the add
+
+
 def _maybe_gc_nudge(ctx: click.Context, mods_dir: Path) -> None:
     """Point at reclaimable archive disk after a work command.
 
@@ -742,6 +764,12 @@ def load_order(ctx: click.Context, mods_dir: Path) -> None:
 )
 @click.option("--copy", "use_copy", is_flag=True, help="Copy files instead of symlinking")
 @click.option("--dry-run", is_flag=True, help="Show what would be deployed without doing it")
+@click.option(
+    "--force-enable",
+    "force_enable",
+    multiple=True,
+    help="Re-enable a W3 mod the game turned off (mods.settings key or folder name)",
+)
 @click.pass_context
 def deploy(
     ctx: click.Context,
@@ -750,6 +778,7 @@ def deploy(
     prefix: Path | None,
     use_copy: bool,
     dry_run: bool,
+    force_enable: tuple[str, ...],
 ) -> None:
     """
     Deploy mods from staging directory to game directory.
@@ -902,6 +931,7 @@ def deploy(
             use_copy=use_copy,
             on_progress=on_progress,
             on_file_progress=on_file_progress,
+            force_enable=list(force_enable),
         )
     except (StateError, NexusAPIError, DeployError) as e:
         line.close()
@@ -1178,6 +1208,9 @@ def add(
     else:
         console.print(f"[green]Added '{result.mod_name}' as manual mod (phase 999).[/green]")
 
+    # Surface conflicts with the newly added mod.
+    _warn_new_conflicts(ctx, mods_dir, result.mod_name)
+
     _maybe_gc_nudge(ctx, mods_dir)
 
 
@@ -1211,6 +1244,9 @@ def add_local(
         f"[green]Registered '{name}' as manual mod "
         f"(ID: {synthetic_id}, phase 999).[/green]"
     )
+
+    # Surface conflicts with the newly added mod.
+    _warn_new_conflicts(ctx, mods_dir, name)
 
 
 @main.command(name="import")
@@ -1869,6 +1905,15 @@ def setup(
         console.print("[dim]No managed games detected from Steam.[/dim]")
 
     root = collections_root
+    if root is not None:
+        # A flag-passed root must be validated the same way as a prompt answer.
+        if root.exists() and not root.is_dir():
+            _fail(
+                ctx,
+                ValueError(f"{root} is not a directory. Pass a directory."),
+            )
+        if not root.exists():
+            root = _ensure_collections_root(root, create=True)
     if root is None:
         suggested = Path.home() / "nexus-collections"
         while True:
@@ -1950,16 +1995,23 @@ def serve() -> None:
     required=False,
     type=click.Path(exists=True, file_okay=False, path_type=Path),
 )
+@click.option(
+    "--verbose",
+    is_flag=True,
+    default=False,
+    help="Show the full technical report (labels, exception text).",
+)
 @click.pass_context
-def health(ctx: click.Context, root_dir: Path | None) -> None:
-    """Run local health checks for the tool installation.
+def health(ctx: click.Context, root_dir: Path | None, verbose: bool) -> None:
+    """Check whether the tool and your game mods are ready.
 
-    Read-only and offline. Reports API key source (never the value), nxm
-    handler state, desktop notification capability, and lock state.
+    Written for a first-time user. Each problem says what it means and
+    the exact command to run. Use --verbose for a technical report.
 
-    This is a report, not a gate: it exits 0 even when a check reports WARN
-    or ERROR. Read the per-check status rather than the exit code.
+    This is a report, not a gate: it exits 0 even when something needs
+    fixing. Read the words on screen rather than the exit code.
     """
+    from .health_format import render_health_plain
     from .service import collect_health
 
     root = root_dir or Path.cwd()
@@ -1974,11 +2026,18 @@ def health(ctx: click.Context, root_dir: Path | None) -> None:
     if not checks:
         console.print("[dim]No checks ran.[/dim]")
         return
-    for c in checks:
-        style = {"OK": "green", "WARN": "yellow", "ERROR": "red"}.get(c.status, "dim")
-        console.print(f"[{style}]{c.status}[/{style}] {c.label}: {escape(c.detail)}")
-        if c.remedy:
-            console.print(f"      [dim]{escape(c.remedy)}[/dim]")
+    for line in render_health_plain(checks, verbose=verbose):
+        if not line:
+            console.print("")
+            continue
+        if line.startswith(("All good", "Nothing to fix")):
+            console.print(f"[green]{escape(line)}[/green]")
+        elif line.startswith(("You have ", "You can ignore")):
+            console.print(f"[yellow]{escape(line)}[/yellow]")
+        elif line.startswith(("  ", "     ")) or line[:1].isdigit():
+            console.print(escape(line))
+        else:
+            console.print(escape(line))
 
 
 @main.command(name="bug-report")
@@ -2100,6 +2159,223 @@ def bug(ctx: click.Context, title: str, description: str) -> None:
         console.print(f"  {url}")
 
 
+@main.command(name="conflicts")
+@click.argument("mods_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def conflicts_cmd(ctx: click.Context, mods_dir: Path, json_flag: bool) -> None:
+    """Check for conflicts between mods in a collection.
+
+    Reports file overlaps (all games) and plugin record conflicts
+    (Bethesda). Run this to audit a collection before deploying.
+    """
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .conflicts import check_conflicts, format_report
+    from .state import CollectionState
+
+    try:
+        state = CollectionState(mods_dir)
+        state.load()
+    except Exception as e:
+        _fail(ctx, e)
+
+    report = check_conflicts(state.mods, mods_dir)
+
+    if _emit_result(ctx, {
+        "file_overlaps": [
+            {"path": o.path, "mods": o.mod_names, "winner": o.winning_mod}
+            for o in report.file_overlaps
+        ],
+        "plugin_conflicts": [
+            {"record": p.record_id, "type": p.record_type,
+             "plugins": p.plugin_names, "winner": p.winning_plugin}
+            for p in report.plugin_conflicts
+        ],
+        "total": report.total,
+    }):
+        return
+
+    if report.total == 0:
+        console.print("[green]No conflicts found.[/green]")
+    else:
+        console.print(format_report(report))
+
+
+@main.command(name="logs")
+@click.argument("game", metavar="GAME")
+@click.option("--game-dir", type=click.Path(path_type=Path), default=None,
+              help="Game installation directory.")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def logs_cmd(ctx: click.Context, game: str, game_dir: Path | None, json_flag: bool) -> None:
+    """Show recent errors from game logs.
+
+    GAME is a game domain (e.g. skyrimspecialedition). Looks for known
+    log files and surfaces errors that may point to broken mods.
+    """
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .game_logs import (
+        get_log_config,
+        list_known_games,
+        read_game_logs,
+        summarize_logs,
+    )
+
+    if get_log_config(game) is None:
+        known = ", ".join(list_known_games())
+        _fail(ctx, ValueError(
+            f"No log config for game {game!r}. Known games: {known}"
+        ))
+
+    if game_dir is None:
+        _fail(ctx, ValueError("Pass --game-dir to point at the game installation."))
+
+    entries = read_game_logs(game, game_dir)
+
+    if _emit_result(ctx, {
+        "game": game,
+        "entries": [
+            {"file": e.file, "line": e.line_number, "severity": e.severity,
+             "text": e.text, "description": e.description}
+            for e in entries
+        ],
+        "summary": summarize_logs(entries),
+    }):
+        return
+
+    if not entries:
+        console.print("[green]No error evidence found in game logs.[/green]")
+        console.print("  Note: logs may be disabled, stale, or absent.")
+        console.print("  This is not a guarantee of a healthy setup.")
+        return
+
+    summary = summarize_logs(entries)
+    console.print(f"[bold]Game log errors[/bold] ({game})")
+    console.print(f"  errors: {summary.get('error', 0)}  warnings: {summary.get('warning', 0)}")
+    console.print()
+    for e in entries[:30]:
+        style = "red" if e.severity == "error" else "yellow"
+        console.print(f"  [{style}]{e.severity}[/{style}] {e.file}:{e.line_number}")
+        console.print(f"    {e.description}: {e.text[:100]}")
+    if len(entries) > 30:
+        console.print(f"  ... and {len(entries) - 30} more")
+
+
+@main.command(name="troubleshoot")
+@click.argument("mods_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--game-dir", type=click.Path(path_type=Path), default=None,
+              help="Game installation directory for log analysis.")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def troubleshoot_cmd(ctx: click.Context, mods_dir: Path, game_dir: Path | None, json_flag: bool) -> None:
+    """Find the broken mod via log analysis and guided bisection.
+
+    First reads game logs for errors that name the culprit. If logs
+    don't identify it, runs a guided bisection: tests half the mods,
+    asks if the problem persists, narrows down.
+    """
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .state import CollectionState
+    from .troubleshoot import (
+        analyze_logs,
+        next_split,
+        record_result,
+        start_bisection,
+    )
+
+    try:
+        state = CollectionState(mods_dir)
+        state.load()
+    except Exception as e:
+        _fail(ctx, e)
+
+    mod_names = [m.name or m.filename for m in state.mods.values()]
+
+    # Layer 1: log analysis
+    findings = []
+    if game_dir and state.game_domain:
+        findings = analyze_logs(state.game_domain, Path(game_dir), mod_names)
+
+    high_conf = [f for f in findings if f.confidence == "high"]
+    if high_conf:
+        if _emit_result(ctx, {"findings": [
+            {"mod": f.mod_name, "description": f.description, "confidence": f.confidence}
+            for f in findings
+        ]}):
+            return
+        console.print("[bold]Found likely culprits in game logs:[/bold]")
+        for f in high_conf[:5]:
+            console.print(f"  [red]![/red] {f.mod_name}: {f.description}")
+            console.print(f"    {f.log_line[:100]}")
+        return
+
+    if _emit_result(ctx, {"findings": [
+        {"mod": f.mod_name, "description": f.description, "confidence": f.confidence}
+        for f in findings
+    ], "bisect_available": len(mod_names) >= 2}):
+        return
+
+    if findings:
+        console.print("[yellow]Log errors found but none clearly attributed:[/yellow]")
+        for f in findings[:5]:
+            console.print(f"  {f.description}: {f.log_line[:80]}")
+        console.print()
+
+    # Layer 2: guided bisection
+    if len(mod_names) < 2:
+        console.print("Not enough mods to bisect.")
+        return
+
+    console.print(f"[bold]Guided bisection[/bold] ({len(mod_names)} mods)")
+    console.print("We'll test half your mods at a time to find the culprit.")
+    console.print("After each test, launch the game and tell us if the problem persists.")
+    console.print()
+
+    state_bs = start_bisection(mod_names)
+    while state_bs.remaining > 1:
+        half_a, half_b = next_split(state_bs)
+        console.print(f"\n[bold]Test {state_bs.iterations + 1}[/bold] ({state_bs.remaining} candidates)")
+        console.print(f"  Deploying {len(half_a)} mods: {', '.join(half_a[:5])}{'...' if len(half_a) > 5 else ''}")
+        console.print(f"  (other half: {len(half_b)} mods)")
+        console.print()
+        console.print("  After launching the game, is the problem still there?")
+        answer = input("  [y=n still broken / n=fixed] > ").strip().lower()
+        broken = answer in ("y", "yes", "")
+        culprit = record_result(state_bs, half_a, broken)
+        if culprit:
+            # Verify: the culprit alone must break. If not, it's an interaction.
+            console.print(f"\n[bold]Verification[/bold] ({culprit} alone)")
+            console.print("  Deploy ONLY this mod and launch the game.")
+            verify = input("  Does the problem still happen? [y/n] > ").strip().lower()
+            if verify not in ("y", "yes"):
+                console.print(
+                    f"\n[yellow]{culprit} does not break the game alone.[/yellow]"
+                )
+                console.print(
+                    "The problem is likely an interaction between two or more mods."
+                )
+                console.print("Try disabling combinations manually.")
+            else:
+                console.print(f"\n[red]Culprit found:[/red] {culprit}")
+                console.print("Disable or update this mod.")
+            return
+
+    # Last candidate - verify it too
+    last = state_bs.candidates[0]
+    console.print(f"\n[bold]Verification[/bold] ({last} alone)")
+    console.print("  Deploy ONLY this mod and launch the game.")
+    verify = input("  Does the problem still happen? [y/n] > ").strip().lower()
+    if verify not in ("y", "yes"):
+        console.print(f"\n[yellow]{last} does not break the game alone.[/yellow]")
+        console.print("The problem is likely an interaction between two or more mods.")
+    else:
+        console.print(f"\n[red]Culprit found:[/red] {last}")
+        console.print("Disable or update this mod.")
+
+
 @main.command(name="shell")
 @click.argument(
     "root_dir",
@@ -2163,7 +2439,7 @@ def _log_nxm(outcome: str, detail: str = "") -> None:
     """Record one status line in the nxm log; must never fail the command."""
     try:
         append_nxm_log(outcome, detail)
-    except Exception:  # noqa: S110 - best-effort logging: a broken log must never break nxm
+    except Exception:  # noqa: S110  # noqa: S110 - best-effort logging: a broken log must never break nxm
         pass
 
 
@@ -2182,7 +2458,7 @@ def _record_nxm_event(collection_dir: Path | None, payload: dict) -> None:
         return
     try:
         append_nxm_event(collection_dir, payload)
-    except Exception:  # noqa: S110 - best-effort: a broken event file must never break nxm
+    except Exception:  # noqa: S110  # noqa: S110 - best-effort: a broken event file must never break nxm
         pass
 
 
@@ -2920,3 +3196,220 @@ def profiles_set_game_dir(ctx: click.Context, profile_id: str, path: Path, json_
     if _emit_result(ctx, {"profile": pid, "game_dir": new_path}):
         return
     console.print(f"[green]Profile {pid} game dir set to:[/green] {new_path}")
+
+
+@profiles_group.command(name="launch-add")
+@click.argument("profile_id", metavar="PROFILE")
+@click.argument("name")
+@click.argument("kind", type=click.Choice(["steam", "skse", "custom"]))
+@click.argument("value", required=False, default="")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def profiles_launch_add(ctx: click.Context, profile_id: str, name: str, kind: str, value: str, json_flag: bool) -> None:
+    """Add a launch config to a profile. VALUE is app id (steam), loader (skse), or command (custom)."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .launch import LaunchError, add_launch_config
+    from .profiles import resolve_profile
+    try:
+        pid = resolve_profile(profile_id)
+        lc_id = add_launch_config(pid, name, kind, loader=value, command=value)
+    except LaunchError as e:
+        _fail(ctx, e)
+    if _emit_result(ctx, {"profile": pid, "id": lc_id, "name": name}):
+        return
+    console.print(f"[green]Launch config {lc_id} added:[/green] {name} ({kind})")
+
+
+@profiles_group.command(name="launch-list")
+@click.argument("profile_id", metavar="PROFILE")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def profiles_launch_list(ctx: click.Context, profile_id: str, json_flag: bool) -> None:
+    """List launch configs for a profile."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .profiles import get_profile, resolve_profile
+    pid = resolve_profile(profile_id)
+    p = get_profile(pid)
+    configs = p.get("launch_configs", [])
+    if _emit_result(ctx, {"profile": pid, "launch_configs": configs}):
+        return
+    if not configs:
+        console.print("No launch configs. Add one with 'profiles launch-add'.")
+        return
+    from rich.table import Table
+    table = Table(title=f"Launch configs for profile {pid}")
+    table.add_column("ID", style="cyan")
+    table.add_column("Name", style="bold")
+    table.add_column("Kind", style="dim")
+    default = p.get("default_launch")
+    for lc in configs:
+        marker = " (default)" if lc.get("name") == default else ""
+        table.add_row(str(lc.get("id", "")), lc.get("name", "") + marker, lc.get("kind", ""))
+    console.print(table)
+
+
+@profiles_group.command(name="launch-remove")
+@click.argument("profile_id", metavar="PROFILE")
+@click.argument("config")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def profiles_launch_remove(ctx: click.Context, profile_id: str, config: str, json_flag: bool) -> None:
+    """Remove a launch config from a profile."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .launch import LaunchError, remove_launch_config
+    from .profiles import resolve_profile
+    try:
+        pid = resolve_profile(profile_id)
+        status = remove_launch_config(pid, config)
+    except LaunchError as e:
+        _fail(ctx, e)
+    if _emit_result(ctx, {"profile": pid, "status": status}):
+        return
+    if status == "not_present":
+        console.print(f"[yellow]Launch config {config!r} is not in profile {pid}.[/yellow]")
+    else:
+        console.print(f"[green]Launch config {config} removed from profile {pid}.[/green]")
+
+
+@profiles_group.command(name="launch-default")
+@click.argument("profile_id", metavar="PROFILE")
+@click.argument("config")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def profiles_launch_default(ctx: click.Context, profile_id: str, config: str, json_flag: bool) -> None:
+    """Set the default launch config. Pass 'none' to clear."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .launch import LaunchError, set_default_launch
+    from .profiles import resolve_profile
+    try:
+        pid = resolve_profile(profile_id)
+        val = None if config.lower() == "none" else config
+        set_default_launch(pid, val)
+    except LaunchError as e:
+        _fail(ctx, e)
+    if _emit_result(ctx, {"profile": pid, "default_launch": val}):
+        return
+    if val is None:
+        console.print(f"[green]Default launch config cleared for profile {pid}.[/green]")
+    else:
+        console.print(f"[green]Default launch config set to:[/green] {val}")
+
+
+@main.group(name="manual-groups")
+def manual_groups_group():
+    """Standalone mods outside collections, grouped for deploy."""
+
+
+@manual_groups_group.command(name="list")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def manual_groups_list(ctx: click.Context, json_flag: bool) -> None:
+    """List manual groups."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .manual_groups import list_groups
+    groups = list_groups()
+    if _emit_result(ctx, {"groups": groups}):
+        return
+    if not groups:
+        console.print("No manual groups. Create one with 'manual-groups create <name> <game>'.")
+        return
+    from rich.table import Table
+    table = Table(title="Manual groups")
+    table.add_column("ID", style="cyan")
+    table.add_column("Name", style="bold")
+    table.add_column("Game", style="dim")
+    table.add_column("Dir", style="dim")
+    for g in groups:
+        table.add_row(str(g.get("id", "")), g.get("name", ""), g.get("game", ""), g.get("dir", ""))
+    console.print(table)
+
+
+@manual_groups_group.command(name="create")
+@click.argument("name")
+@click.argument("game")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def manual_groups_create(ctx: click.Context, name: str, game: str, json_flag: bool) -> None:
+    """Create an empty manual group."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .manual_groups import GroupError, create_group
+    try:
+        gid = create_group(name, game=game)
+    except GroupError as e:
+        _fail(ctx, e)
+    if _emit_result(ctx, {"id": gid, "name": name}):
+        return
+    console.print(f"[green]Group {gid} created:[/green] {name}")
+
+
+@manual_groups_group.command(name="add")
+@click.argument("group")
+@click.argument("ref")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def manual_groups_add(ctx: click.Context, group: str, ref: str, json_flag: bool) -> None:
+    """Add a mod to a manual group. Auto-detects URL, nxm, or local path."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .manual_groups import GroupError, group_dir, resolve_group
+    from .service import ModManagerService
+    try:
+        name = resolve_group(group)
+        gdir = group_dir(name)
+        svc = ModManagerService()
+        # Auto-detect: URL = download, local path = add-local
+        from .profiles import detect_ref
+        kind, val = detect_ref(ref)
+        if kind == "mod":
+            svc.add_mod(val, gdir)
+        else:
+            svc.add_local(ref, gdir)
+    except (GroupError, Exception) as e:
+        _fail(ctx, e)
+    if _emit_result(ctx, {"group": name, "added": True}):
+        return
+    console.print(f"[green]Added to group {name}.[/green]")
+
+
+@manual_groups_group.command(name="delete")
+@click.argument("group")
+@click.option("--json", "json_flag", is_flag=True, help="Emit machine-readable JSON.")
+@click.pass_context
+def manual_groups_delete(ctx: click.Context, group: str, json_flag: bool) -> None:
+    """Delete a manual group (registry entry only, not files)."""
+    if json_flag:
+        ctx.obj["json_mode"] = True
+    from .manual_groups import GroupError, delete_group, resolve_group
+    try:
+        name = resolve_group(group)
+        delete_group(name)
+    except GroupError as e:
+        _fail(ctx, e)
+    if _emit_result(ctx, {"deleted": name}):
+        return
+    console.print(f"[green]Group {name} deleted.[/green]")
+
+
+@main.command(name="launch")
+@click.argument("profile_id", metavar="PROFILE")
+@click.argument("config", required=False, default=None)
+@click.pass_context
+def launch_cmd(ctx: click.Context, profile_id: str, config: str | None) -> None:
+    """Start the game for a profile using its launch config."""
+    from .launch import LaunchError, launch
+    from .profiles import resolve_profile
+    try:
+        pid = resolve_profile(profile_id)
+        result = launch(pid, config)
+    except LaunchError as e:
+        _fail(ctx, e)
+    console.print(f"[green]Launched:[/green] {' '.join(result['command'])}")
+    console.print(f"  pid: {result['pid']}  config: {result['config']}")
+    for warn in result.get("warnings") or []:
+        console.print(f"[yellow]Warning:[/yellow] {warn}")

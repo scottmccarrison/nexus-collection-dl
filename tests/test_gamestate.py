@@ -13,6 +13,7 @@ should see.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from nexus_collection_dl.fomod_plan import (
@@ -131,3 +132,85 @@ def test_without_a_game_state_the_condition_is_still_indeterminate():
     config = load_module_config_text(FILE_DEPENDENCY_CONFIG)
     resolved = resolve_install_plan(config, {})
     assert resolved.indeterminate, resolved
+
+
+def test_health_flags_inactive_plugins(tmp_path, monkeypatch):
+    """A plugin listed without * is deployed but not enabled."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from nexus_collection_dl.service import (
+        CollectionScan,
+        CollectionSummary,
+        _health_plugin_enablement,
+    )
+
+    prefix = tmp_path / "pfx"
+    appdata = prefix / "drive_c" / "users" / "steamuser" / "AppData" / "Local" / "Skyrim Special Edition"
+    appdata.mkdir(parents=True)
+    (appdata / "Plugins.txt").write_text("*Good.esp\nBad.esp\n")
+
+    coll = tmp_path / "c"
+    coll.mkdir()
+    (coll / ".nexus-state.json").write_text(json.dumps({
+        "collection_url": "u", "collection_name": "c",
+        "collection_revision": 1, "game_domain": "skyrimspecialedition",
+        "mods": {},
+        "deployed_files": [
+            {"dest": str(coll / "Data" / "Good.esp"), "kind": "mod"},
+            {"dest": str(coll / "Data" / "Bad.esp"), "kind": "mod"},
+        ],
+    }))
+
+    entry = CollectionSummary(
+        path=coll, name="c", game_domain="skyrimspecialedition",
+        mod_count=0, pending_count=0,
+    )
+    # find_proton_prefix is patched in conftest to None; point it at our prefix
+    monkeypatch.setattr(
+        "nexus_collection_dl.steam.find_proton_prefix",
+        lambda domain="witcher3": prefix,
+    )
+    scan = CollectionScan(collections=[entry], skipped=[])
+    checks = _health_plugin_enablement(scan)
+    assert any(c.status == "WARN" and "Bad.esp" in c.detail for c in checks), checks
+    assert not any("Good.esp" in c.detail and "inactive" in c.detail for c in checks), checks
+
+
+def test_verify_plugins_txt_enabled(tmp_path):
+    from nexus_collection_dl.deploy import verify_plugins_txt_enabled
+
+    dest = tmp_path / "Plugins.txt"
+    dest.write_text("*Good.esp\nBad.esp\n")
+    missing = verify_plugins_txt_enabled(dest, ["Good.esp", "Bad.esp", "Gone.esp"])
+    assert missing == ["Bad.esp", "Gone.esp"]
+
+
+def test_launch_warns_on_inactive_deployed_plugin(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    import json
+
+    from nexus_collection_dl.launch import _plugin_enable_warnings
+
+    prefix = tmp_path / "pfx"
+    appdata = (
+        prefix / "drive_c" / "users" / "steamuser"
+        / "AppData" / "Local" / "Skyrim Special Edition"
+    )
+    appdata.mkdir(parents=True)
+    (appdata / "Plugins.txt").write_text("House.esp\n")
+
+    coll = tmp_path / "c"
+    coll.mkdir()
+    (coll / ".nexus-state.json").write_text(json.dumps({
+        "game_domain": "skyrimspecialedition",
+        "deployed_files": [{"dest": "/x/Data/House.esp", "kind": "mod"}],
+    }))
+    monkeypatch.setattr(
+        "nexus_collection_dl.steam.find_proton_prefix",
+        lambda domain="witcher3": prefix,
+    )
+    monkeypatch.setattr(
+        "nexus_collection_dl.config.UserConfig.load",
+        lambda *a, **k: type("C", (), {"collections_root": tmp_path})(),
+    )
+    warns = _plugin_enable_warnings({"game": "skyrimspecialedition", "name": "p"})
+    assert any("House.esp" in w for w in warns), warns

@@ -181,3 +181,29 @@ def test_save_still_writes_known_keys_over_stale_ones(tmp_path: Path):
     after = json.loads(path.read_text())
     assert after["collection_name"] == "Renamed In Memory"
     assert after["future_feature"] == 1
+
+
+def test_requirement_ids_coerced_from_graphql_digit_strings():
+    """State written from the GraphQL collection query can hold "12997".
+
+    GraphQL serializes ID fields as strings. Readers compare against int
+    mod_ids, so the string form silently fails every membership check.
+    """
+    from nexus_collection_dl.state import ModState, _coerce_requirement_ids
+
+    assert _coerce_requirement_ids(["12997", 42, "junk", None]) == [12997, 42]
+    assert _coerce_requirement_ids(None) is None
+    assert _coerce_requirement_ids("not-a-list") is None
+
+    entry = ModState.from_dict(
+        1,
+        {
+            "file_id": 1,
+            "mod_id": 2,
+            "name": "M",
+            "version": "1",
+            "filename": "m.zip",
+            "requirements": ["12997", "11421"],
+        },
+    )
+    assert entry.requirements == [12997, 11421]

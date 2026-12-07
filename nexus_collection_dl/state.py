@@ -35,6 +35,26 @@ def _is_safe_relative(rel: str) -> bool:
     return not p.is_absolute() and ".." not in p.parts
 
 
+def _coerce_requirement_ids(value: object) -> list[int] | None:
+    """Requirement mod_ids as ints, tolerating digit strings in state.
+
+    GraphQL serializes ID fields as strings, so state written from the
+    collection query can hold "12997" where readers want 12997. Digit
+    strings are coerced; anything unparseable is dropped rather than
+    failing the load, matching the best-effort requirement lookups in
+    api.py.
+    """
+    if not isinstance(value, list):
+        return None
+    out: list[int] = []
+    for item in value:
+        try:
+            out.append(int(item))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 class StateError(Exception):
     """Raised when state file operations fail."""
 
@@ -210,6 +230,34 @@ class ModState:
                 "contributed_files must be a list of strings, got "
                 f"{contributed!r}"
             )
+        position = data.get("position", 0)
+        if not isinstance(position, int) or isinstance(position, bool):
+            raise StateError(f"position must be an integer, got {position!r}")
+        phase = data.get("phase", 0)
+        if not isinstance(phase, int) or isinstance(phase, bool):
+            raise StateError(f"phase must be an integer, got {phase!r}")
+        # GraphQL serializes ID fields as strings, so sync-written state can
+        # hold "12997" where readers want 12997. Coerce digit strings rather
+        # than refusing to load the file sync just wrote.
+        raw_requirements = data.get("requirements")
+        requirements = _coerce_requirement_ids(raw_requirements)
+        if requirements is None and raw_requirements is not None:
+            raise StateError(
+                f"requirements must be a list of integers, got {raw_requirements!r}"
+            )
+        fomod_picks = data.get("fomod_picks")
+        if fomod_picks is not None and (
+            not isinstance(fomod_picks, list)
+            or not all(isinstance(x, dict) for x in fomod_picks)
+        ):
+            raise StateError(
+                f"fomod_picks must be a list of objects, got {fomod_picks!r}"
+            )
+        fomod_config = data.get("fomod_config")
+        if fomod_config is not None and not isinstance(fomod_config, dict):
+            raise StateError(
+                f"fomod_config must be an object, got {fomod_config!r}"
+            )
         return cls(
             file_id=file_id,
             mod_id=mod_id,
@@ -218,14 +266,14 @@ class ModState:
             filename=filename,
             installed_at=data.get("installed_at"),
             optional=data.get("optional", False),
-            position=data.get("position", 0),
-            phase=data.get("phase", 0),
-            requirements=data.get("requirements"),
+            position=position,
+            phase=phase,
+            requirements=requirements,
             manual=data.get("manual", False),
             download_status=data.get("download_status", "downloaded"),
             browser_url=data.get("browser_url", ""),
-            fomod_picks=data.get("fomod_picks"),
-            fomod_config=data.get("fomod_config"),
+            fomod_picks=fomod_picks,
+            fomod_config=fomod_config,
             # Absent in state written before this flag: default to
             # enabled rather than silently turning mods off.
             enabled=data.get("enabled", True),
@@ -327,7 +375,13 @@ class CollectionState:
             # stores only a reference (newer format).
             cfg = self.mods[file_id].fomod_config
             if isinstance(cfg, dict) and "xml_file" in cfg and "xml" not in cfg:
-                xml_path = self.mods_dir / cfg["xml_file"]
+                xml_rel = cfg["xml_file"]
+                if not isinstance(xml_rel, str) or not _is_safe_relative(xml_rel):
+                    raise StateError(
+                        f"fomod xml_file must be a relative path inside the "
+                        f"collection, got {xml_rel!r}"
+                    )
+                xml_path = self.mods_dir / xml_rel
                 if xml_path.is_file():
                     cfg["xml"] = xml_path.read_text()
 

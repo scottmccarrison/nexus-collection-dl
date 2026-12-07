@@ -47,15 +47,25 @@ def _summarize_error(msg: str, max_first_line: int = 200) -> str:
 
 
 def detect_ref(value: str | int) -> tuple[str, Any]:
-    """Figure out what kind of mod-or-collection reference this is.
+    """Figure out what kind of reference this is.
 
-    Returns ("collection", <name-or-slug>) or ("mod", <mod_id>).
+    Returns ("collection", <name-or-slug>), ("mod", <mod_id>), or
+    ("group", <name>). Explicit prefixes ("group:", "collection:")
+    disambiguate. Bare numbers are mod IDs. Bare strings matching a
+    registered manual group name return ("group", name); anything
+    else is a collection.
     """
     if isinstance(value, int):
         return ("mod", value)
     s = str(value).strip()
     if not s:
         raise ProfileError("Empty reference.")
+
+    # Explicit prefixes
+    if s.startswith("group:"):
+        return ("group", s[6:].strip())
+    if s.startswith("collection:"):
+        return ("collection", s[11:].strip())
 
     # nxm:// links
     m = _NXM_RE.match(s)
@@ -76,7 +86,11 @@ def detect_ref(value: str | int) -> tuple[str, Any]:
     if s.isdigit():
         return ("mod", int(s))
 
-    # Anything else -> collection name
+    # Bare string: check manual groups first, then fall back to collection
+    from .manual_groups import find_group_by_name
+    if find_group_by_name(s):
+        return ("group", s)
+
     return ("collection", s)
 
 
@@ -173,13 +187,16 @@ def create_profile(name: str, game: str = "", game_dir: str = "") -> int:
         "game_dir": game_dir,
         "collections": [],
         "mods": [],
+        "manual_groups": [],
+        "launch_configs": [],
+        "default_launch": None,
     }
     _save_profiles(profiles, next_id + 1)
     return next_id
 
 
 def add_to_profile(profile: int | str, kind: str, value: Any) -> str:
-    """Add a collection or mod to a profile. Returns 'added' or 'already_present'."""
+    """Add a collection, mod, or group to a profile. Returns 'added' or 'already_present'."""
     pid = str(resolve_profile(profile))
     profiles, next_id = _load_profiles()
     p = profiles[pid]
@@ -192,14 +209,18 @@ def add_to_profile(profile: int | str, kind: str, value: Any) -> str:
         if vid in p["mods"]:
             return "already_present"
         p["mods"].append(vid)
+    elif kind == "group":
+        if value in p.get("manual_groups", []):
+            return "already_present"
+        p.setdefault("manual_groups", []).append(value)
     else:
-        raise ProfileError(f"Unknown kind {kind!r}. Expected 'collection' or 'mod'.")
+        raise ProfileError(f"Unknown kind {kind!r}. Expected 'collection', 'mod', or 'group'.")
     _save_profiles(profiles, next_id)
     return "added"
 
 
 def remove_from_profile(profile: int | str, kind: str, value: Any) -> str:
-    """Remove a collection or mod from a profile. Returns 'removed' or 'not_present'."""
+    """Remove a collection, mod, or group from a profile. Returns 'removed' or 'not_present'."""
     pid = str(resolve_profile(profile))
     profiles, next_id = _load_profiles()
     p = profiles[pid]
@@ -212,8 +233,13 @@ def remove_from_profile(profile: int | str, kind: str, value: Any) -> str:
         if vid not in p["mods"]:
             return "not_present"
         p["mods"] = [m for m in p["mods"] if m != vid]
+    elif kind == "group":
+        groups = p.get("manual_groups", [])
+        if value not in groups:
+            return "not_present"
+        p["manual_groups"] = [g for g in groups if g != value]
     else:
-        raise ProfileError(f"Unknown kind {kind!r}. Expected 'collection' or 'mod'.")
+        raise ProfileError(f"Unknown kind {kind!r}. Expected 'collection', 'mod', or 'group'.")
     _save_profiles(profiles, next_id)
     return "removed"
 
@@ -225,6 +251,31 @@ def duplicate_profile(profile: int | str, new_name: str) -> int:
     for p in profiles.values():
         if p.get("name") == new_name:
             raise ProfileError(f"A profile named {new_name!r} already exists.")
+    # Re-id launch configs and remap default_launch by name.
+    new_launch: list[dict] = []
+    for lc in src.get("launch_configs", []):
+        nl = dict(lc)
+        nl["id"] = len(new_launch) + 1
+        new_launch.append(nl)
+    default = None
+    old_default = src.get("default_launch")
+    if old_default is not None:
+        # default_launch can be a config name (string) or a config ID (int).
+        if isinstance(old_default, dict):
+            old_name = old_default.get("name")
+        elif isinstance(old_default, int):
+            old_name = next(
+                (lc.get("name") for lc in src.get("launch_configs", [])
+                 if lc.get("id") == old_default),
+                None,
+            )
+        else:
+            old_name = str(old_default)
+        if old_name:
+            for nl in new_launch:
+                if nl.get("name") == old_name:
+                    default = nl["name"]
+                    break
     pid = str(next_id)
     profiles[pid] = {
         "name": new_name,
@@ -232,6 +283,9 @@ def duplicate_profile(profile: int | str, new_name: str) -> int:
         "game_dir": src.get("game_dir", ""),
         "collections": list(src.get("collections", [])),
         "mods": list(src.get("mods", [])),
+        "manual_groups": list(src.get("manual_groups", [])),
+        "launch_configs": new_launch,
+        "default_launch": default,
     }
     _save_profiles(profiles, next_id + 1)
     return next_id
@@ -300,7 +354,9 @@ def use_profile(
     deployed = 0
     undeployed = 0
 
-    # 1. Undeploy whatever is currently deployed across all collections
+    # 1. Undeploy collections for this game only. A Skyrim profile switch
+    # must not touch a deployed Witcher 3 playthrough (or vice versa).
+    target_domain = (prof.get("game") or "").lower().replace("-", "").replace("_", "")
     scan = scan_collections(root)
     for s in scan.collections:
         coll_dir = s.path
@@ -308,6 +364,9 @@ def use_profile(
             continue
         try:
             state = _load_state(coll_dir)
+            coll_domain = (getattr(state, "game_domain", "") or "").lower().replace("-", "").replace("_", "")
+            if target_domain and coll_domain and coll_domain != target_domain:
+                continue
             if state.deployed_files:
                 undeployed += svc.undeploy(coll_dir, game_dir=resolved_game)
         except Exception as e:
@@ -349,6 +408,25 @@ def use_profile(
                 continue
         if not found:
             errors.append(f"mod {mod_id} not found in any collection")
+
+    # 4. Deploy manual groups
+    for group_name in prof.get("manual_groups", []):
+        from .manual_groups import GroupError, group_dir
+        try:
+            gdir = group_dir(group_name)
+            if not (gdir / ".nexus-state.json").exists():
+                errors.append(f"group {group_name!r} not found")
+                continue
+            result = svc.deploy(gdir, game_dir=resolved_game)
+            deployed += int(getattr(result, "deployed_count", 0) or 0)
+            for msg in (getattr(result, "errors", None) or []):
+                errors.append(f"{group_name}: {msg}")
+        except GroupError as e:
+            from .errmsg import exception_reason
+            errors.append(f"group {group_name}: {exception_reason(e)}")
+        except Exception as e:
+            from .errmsg import exception_reason
+            errors.append(f"deploy group {group_name}: {_summarize_error(exception_reason(e))}")
 
     return {"deployed": deployed, "undeployed": undeployed, "errors": errors}
 

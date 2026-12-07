@@ -2544,6 +2544,7 @@ class ModManagerService:
         use_copy: bool = False,
         on_progress: ProgressCallback | None = None,
         on_file_progress: "Callable[[int, int, str], None] | None" = None,
+        force_enable: list[str] | None = None,
     ) -> DeployResult:
         """Deploy mods from staging to game directory.
 
@@ -2907,13 +2908,81 @@ class ModManagerService:
                 plugins_dest = get_plugins_txt_dest(prefix, game_domain)
                 if plugins_dest and plugins_src.exists():
                     try:
+                        from .deploy import (
+                            lock_plugins_txt,
+                            unlock_plugins_txt,
+                            verify_plugins_txt_enabled,
+                        )
+
+                        unlock_plugins_txt(plugins_dest)
                         write_plugins_txt(
                             plugins_src, plugins_dest,
                             root=prefix, backups=backups, journal=journal,
                             ownership=ownership,
                         )
+                        expected = [
+                            line.strip().lstrip("*")
+                            for line in plugins_src.read_text().splitlines()
+                            if line.strip()
+                            and not line.strip().startswith("#")
+                            and line.strip().lstrip("*").lower().endswith(
+                                (".esp", ".esm", ".esl")
+                            )
+                        ]
+                        missing = verify_plugins_txt_enabled(plugins_dest, expected)
+                        if missing:
+                            deploy_warnings = list(deploy_warnings) + [
+                                (
+                                    "plugins.txt written but these are not starred "
+                                    f"(they will not load): {', '.join(missing[:8])}"
+                                )
+                            ]
+                        domain = (game_domain or "").lower().replace("-", "").replace("_", "")
+                        if domain in (
+                            "skyrimspecialedition", "skyrim", "skyrimse",
+                            "fallout4", "falloutnewvegas", "oblivion",
+                        ):
+                            locked = lock_plugins_txt(plugins_dest)
+                            if locked:
+                                deploy_warnings = list(deploy_warnings) + [
+                                    (
+                                        "Plugins.txt locked read-only. Skyrim 1.6.1130+ "
+                                        "can uncheck every plugin on launch; the lock is "
+                                        "the community workaround (same as Vortex/MO2). "
+                                        "Unlock only to change the list in-game, then "
+                                        "redeploy to re-lock."
+                                    )
+                                ]
+                            else:
+                                deploy_warnings = list(deploy_warnings) + [
+                                    (
+                                        "could not lock Plugins.txt read-only; the game "
+                                        "may uncheck plugins on launch"
+                                    )
+                                ]
                     except (DeployError, OSError) as e:
                         result.errors.append(f"plugins.txt: {exception_reason(e)}")
+                # Engine Fixes on 1.6.1130+ can disable every plugin
+                if game_dir and (game_domain or "").lower().replace("-", "").replace("_", "") in (
+                    "skyrimspecialedition", "skyrim", "skyrimse",
+                ):
+                    from .deploy import ensure_engine_fixes_mods_ok
+
+                    try:
+                        ef_changed, ef_err = ensure_engine_fixes_mods_ok(Path(game_dir))
+                    except OSError as e:
+                        ef_changed, ef_err = False, exception_reason(e)
+                    if ef_changed:
+                        deploy_warnings = list(deploy_warnings) + [
+                            (
+                                "set EnableAchievementsWithMods=false in EngineFixes.toml "
+                                "(that hook can make Skyrim 1.6.1130+ disable every plugin)"
+                            )
+                        ]
+                    elif ef_err:
+                        deploy_warnings = list(deploy_warnings) + [
+                            f"EngineFixes.toml: {ef_err}"
+                        ]
                 ini_path = get_game_ini_path(prefix, game_domain)
                 if ini_path:
                     try:
@@ -2939,6 +3008,93 @@ class ModManagerService:
                 # accounted for in the saved state. On errors, keep it so
                 # dangling intents stay recoverable on the next run.
                 journal.clear()
+
+            # W3 install-layer: deploy writes files; the game keeps its own
+            # enable flag, treats same-path scripts as merge conflicts, and
+            # rejects precompiled blobs for other builds. Handle those here
+            # so a clean deploy is not a silently incomplete install.
+            if game_domain and game_domain.lower().replace("-", "").replace("_", "") in (
+                "witcher3",
+                "thewitcher3wildhunt",
+            ):
+                from .w3_install import post_deploy as w3_post_deploy
+                from .w3_merge import MERGED_MOD_NAME, merge_plan_scripts
+
+                dests = [getattr(f, "dest", str(f)) for f in result.deployed]
+                contributed = {
+                    (m.name or str(fid)): list(m.contributed_files or [])
+                    for fid, m in state.mods.items()
+                }
+                file_pairs = [
+                    (Path(getattr(f, "src", "")), str(getattr(f, "dest", "")))
+                    for f in result.deployed
+                    if getattr(f, "kind", "mod") == "mod"
+                ]
+                try:
+                    merge_report, merged_written = merge_plan_scripts(
+                        vanilla_root=Path(game_dir) / "content" / "content0",
+                        file_pairs=file_pairs,
+                        mods_dir=Path(game_dir) / "Mods",
+                    )
+                except (OSError, UnicodeDecodeError, ValueError) as e:
+                    from .w3_merge import MergeReport as _MergeReport
+
+                    merge_report = _MergeReport()
+                    merged_written = []
+                    deploy_warnings = list(deploy_warnings) + [
+                        "script merge aborted: " + exception_reason(e)
+                    ]
+                merged_ids = {o.script_id for o in merge_report.clean}
+                # Track the meta-mod so undeploy removes it. It is written
+                # into the game dir like any other mod payload.
+                if merged_written:
+                    from .deploy import prepare_deploy
+
+                    mods_root = Path(game_dir)
+                    for written_path in merged_written:
+                        dest_str = str(Path(written_path))
+                        try:
+                            record, _current = prepare_deploy(
+                                Path(written_path),
+                                Path(written_path),
+                                "copy",
+                                mods_root,
+                                backups,
+                                prior=ownership.get(dest_str),
+                                kind="mod",
+                            )
+                            ownership[dest_str] = record
+                        except (OSError, DeployError) as e:
+                            deploy_warnings = list(deploy_warnings) + [
+                                f"merged file tracking: {exception_reason(e)}"
+                            ]
+                    state.deployed_files = list(ownership.values())
+                    state.save()
+                w3_warnings = w3_post_deploy(
+                    prefix=prefix,
+                    dest_paths=dests,
+                    contributed_by_mod=contributed,
+                    game_domain=game_domain or "witcher3",
+                    merged_script_ids=merged_ids,
+                    force_enable=force_enable,
+                )
+                if merged_written:
+                    w3_warnings.insert(
+                        0,
+                        f"merged {len(merged_written)} script conflict(s) into "
+                        f"Mods/{MERGED_MOD_NAME} (loads first; combined copies "
+                        "replace the per-mod ones)",
+                    )
+                for o in merge_report.conflicts:
+                    w3_warnings.append(
+                        f"script merge conflict left unmerged on {o.script_id} "
+                        f"({', '.join(o.mod_names)}); run Script Merger for this file"
+                    )
+                for o in merge_report.errors:
+                    w3_warnings.append(
+                        f"script merge failed on {o.script_id}: {o.error}"
+                    )
+                deploy_warnings = list(deploy_warnings) + w3_warnings
 
             has_sfse = any("sfse_loader" in str(f.dest).lower() for f in result.deployed)
 
@@ -4542,13 +4698,21 @@ def _select_mod_file(
 
 @dataclass
 class HealthCheck:
-    """One line of the /status health report (see collect_health)."""
+    """One line of the health report (see collect_health).
+
+    ``detail`` / ``remedy`` are the technical strings (bug reports,
+    --verbose). ``title`` / ``means`` / ``fix`` are the plain-language
+    copy for the default ``nexus-dl health`` screen.
+    """
 
     label: str
     # "OK", "WARN", or "ERROR" (ERROR = the check itself failed).
     status: str
     detail: str
     remedy: str | None = None
+    title: str | None = None
+    means: str | None = None
+    fix: str | None = None
 
 
 def _probe_api_key_source() -> tuple[str | None, str | None]:
@@ -4687,6 +4851,12 @@ def _health_api_key(
             "WARN",
             "not set",
             f"export {ENV_VAR_NAME} or run 'nexus-dl handler set-api-key'",
+            title="nexus-dl cannot log in to Nexus Mods",
+            means=(
+                "Without a Nexus API key the tool cannot download mods "
+                "from the website."
+            ),
+            fix="nexus-dl handler set-api-key",
         )
     ]
 
@@ -4702,6 +4872,12 @@ def _health_handler(probes: HealthProbes) -> list[HealthCheck]:
                 "not installed",
                 "Install with 'nexus-dl handler install' to handle "
                 "nxm:// clicks.",
+                title="Clicking Download on Nexus does not open nexus-dl",
+                means=(
+                    "The website button sends a special link (nxm://) to "
+                    "your computer. Nothing is listening for that link yet."
+                ),
+                fix="nexus-dl handler install",
             )
         ]
     if not info.get("executable_exists"):
@@ -4714,6 +4890,12 @@ def _health_handler(probes: HealthProbes) -> list[HealthCheck]:
                 f"installed but its executable is missing{where}",
                 "Re-run 'nexus-dl handler install' to point the desktop "
                 "entry at a working nexus-dl.",
+                title="Clicking Download on Nexus does not open nexus-dl",
+                means=(
+                    "The desktop shortcut is installed but points at a "
+                    "program that is no longer there (often after a reinstall)."
+                ),
+                fix="nexus-dl handler install",
             )
         ]
     if info.get("is_default"):
@@ -4733,6 +4915,9 @@ def _health_handler(probes: HealthProbes) -> list[HealthCheck]:
                 f"installed but not the default (current default: {current})",
                 "Re-run 'nexus-dl handler install' to take back the "
                 "nxm:// default.",
+                title="Another program is handling Nexus Download clicks",
+                means="Your browser will not hand those clicks to nexus-dl.",
+                fix="nexus-dl handler install",
             )
         ]
     if info.get("xdg_mime_available"):
@@ -4898,6 +5083,243 @@ def _health_user_config() -> list[HealthCheck]:
     ]
 
 
+def _health_w3_loadout(scan: CollectionScan) -> list[HealthCheck]:
+    """W3 enable-state, script collisions, and precompiled-blob builds.
+
+    Deployed files are not the same as running mods on Witcher 3. This
+    surfaces what the game will silently disable at start-up (#239, #240,
+    #242).
+    """
+    from .w3_install import health_findings, is_witcher3
+
+    w3 = [c for c in scan.collections if is_witcher3(c.game_domain or "")]
+    if not w3:
+        return [HealthCheck("W3 install", "OK", "no Witcher 3 collections")]
+
+    checks: list[HealthCheck] = []
+    for coll in w3:
+        try:
+            state = CollectionState(coll.path)
+            state.load()
+        except Exception as e:
+            checks.append(
+                HealthCheck(
+                    "W3 install",
+                    "ERROR",
+                    f"{coll.name}: could not read state ({type(e).__name__})",
+                )
+            )
+            continue
+        dest_by_mod = {
+            (m.name or str(fid)): [
+                (f if isinstance(f, str) else f.get("dest", ""))
+                for f in (m.contributed_files or [])
+            ]
+            for fid, m in state.mods.items()
+        }
+        prefix = find_proton_prefix(state.game_domain or "witcher3")
+        staging_by_mod = {coll.name: coll.path}
+        findings = health_findings(
+            prefix=prefix,
+            staging_by_mod=staging_by_mod,
+            dest_by_mod=dest_by_mod,
+            game_domain=state.game_domain or "witcher3",
+            game_dir=Path(state.game_dir) if state.game_dir else None,
+        )
+        if not findings:
+            checks.append(
+                HealthCheck("W3 install", "OK", f"{coll.name}: no install-layer findings")
+            )
+            continue
+        for status, label, detail in findings:
+            remedy = None
+            if status == "WARN" and "not merged" in detail:
+                remedy = "Run Script Merger or redeploy so nexus-dl can merge these"
+            checks.append(
+                HealthCheck(
+                    "W3 install",
+                    status,
+                    f"{coll.name}: {detail}",
+                    remedy=remedy,
+                )
+            )
+    return checks
+
+
+
+
+def _health_plugin_enablement(scan: CollectionScan) -> list[HealthCheck]:
+    """Bethesda plugins present on disk but inactive in the game's list.
+
+    Skyrim-style Plugins.txt marks an active plugin with a leading ``*``.
+    Files that are deployed but listed without the star will not load:
+    deployed != enabled. A game rewrite after a failed master can also
+    strip the star; redeploy restores it.
+    """
+    from .deploy import get_plugins_txt_dest
+    from .steam import find_proton_prefix
+
+    checks: list[HealthCheck] = []
+    for coll in scan.collections:
+        domain = (coll.game_domain or "").lower()
+        if domain not in (
+            "skyrimspecialedition",
+            "skyrim",
+            "skyrimse",
+            "fallout4",
+            "falloutnewvegas",
+            "oblivion",
+        ):
+            continue
+        try:
+            state = CollectionState(coll.path)
+            state.load()
+        except Exception as e:
+            checks.append(
+                HealthCheck(
+                    "Plugin enable",
+                    "ERROR",
+                    f"{coll.name}: could not read state ({type(e).__name__})",
+                )
+            )
+            continue
+        prefix = find_proton_prefix(state.game_domain or domain)
+        dest = get_plugins_txt_dest(prefix, state.game_domain or domain) if prefix else None
+        if dest is None or not dest.is_file():
+            continue
+        active: set[str] = set()
+        inactive: list[str] = []
+        for line in dest.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            name = s.removeprefix("*")
+            if s.startswith("*"):
+                active.add(name.lower())
+            elif name.lower().endswith((".esp", ".esm", ".esl")):
+                inactive.append(name)
+        deployed_plugins = []
+        for rec in state.deployed_files or []:
+            dest_path = str(rec.get("dest") or "")
+            name = Path(dest_path).name
+            if name.lower().endswith((".esp", ".esm", ".esl")):
+                deployed_plugins.append(name)
+        missing_star = [
+            n for n in deployed_plugins
+            if n.lower() not in active and n in inactive
+        ]
+        not_listed = [
+            n for n in deployed_plugins
+            if n.lower() not in active and n not in inactive
+        ]
+        from .deploy import plugins_txt_is_locked
+
+        writable = dest.is_file() and os.access(dest, os.W_OK)
+        if missing_star:
+            ae_strip = (
+                writable
+                and deployed_plugins
+                and len(missing_star) == len(deployed_plugins)
+                and domain in ("skyrimspecialedition", "skyrim", "skyrimse")
+            )
+            if ae_strip:
+                checks.append(
+                    HealthCheck(
+                        "Plugin enable",
+                        "WARN",
+                        f"{coll.name}: all deployed plugins lost * in Plugins.txt "
+                        "(Skyrim 1.6.1130+ can uncheck every plugin on launch)",
+                        remedy=(
+                            "Redeploy so nexus-dl rewrites and locks Plugins.txt "
+                            "read-only (same workaround Vortex/MO2 users use)"
+                        ),
+                        title="Skyrim turned all of your mods off",
+                        means=(
+                            "This game version sometimes unchecks every plugin "
+                            "when it starts. Files on disk are not enough; they "
+                            "must stay switched on in the game's plugin list."
+                        ),
+                        fix="nexus-dl profiles use <profile>",
+                    )
+                )
+            else:
+                checks.append(
+                    HealthCheck(
+                        "Plugin enable",
+                        "WARN",
+                        f"{coll.name}: listed but inactive (no * in Plugins.txt): "
+                        + ", ".join(missing_star[:6]),
+                        remedy="Redeploy (profiles use / deploy) to rewrite Plugins.txt with * enabled",
+                    )
+                )
+        if not_listed:
+            checks.append(
+                HealthCheck(
+                    "Plugin enable",
+                    "WARN",
+                    f"{coll.name}: deployed but missing from Plugins.txt: "
+                    + ", ".join(not_listed[:6]),
+                    remedy="Redeploy so nexus-dl writes the game's plugin list",
+                    title=f"A mod for {coll.name} is installed but not in the game's plugin list",
+                    means=(
+                        "The files are in the game folder, but the game does "
+                        "not know it should load them. This is why a house or "
+                        "quest can look completely normal (vanilla)."
+                    ),
+                    fix="nexus-dl profiles use <profile>",
+                )
+            )
+        if (
+            domain in ("skyrimspecialedition", "skyrim", "skyrimse")
+            and dest.is_file()
+            and writable
+            and deployed_plugins
+            and not missing_star
+        ):
+            checks.append(
+                HealthCheck(
+                    "Plugin enable",
+                    "WARN",
+                    f"{coll.name}: Plugins.txt is writable; the game may uncheck "
+                    "plugins on launch (Skyrim 1.6.1130+)",
+                    remedy="Redeploy to lock Plugins.txt read-only",
+                    title="Your game plugin list is not locked",
+                    means=(
+                        "Skyrim can uncheck every mod when it starts. Locking "
+                        "the list stops that."
+                    ),
+                    fix="nexus-dl profiles use <profile>",
+                )
+            )
+        if not missing_star and not not_listed and deployed_plugins:
+            checks.append(
+                HealthCheck(
+                    "Plugin enable",
+                    "OK",
+                    f"{coll.name}: {len(deployed_plugins)} plugin(s) enabled"
+                    + (" (Plugins.txt locked)" if plugins_txt_is_locked(dest) else ""),
+                )
+            )
+        # Engine Fixes achievements hook can disable every plugin on 1.6.1130+
+        if domain in ("skyrimspecialedition", "skyrim", "skyrimse") and state.game_dir:
+            ef = Path(state.game_dir) / "Data" / "SKSE" / "Plugins" / "EngineFixes.toml"
+            if ef.is_file():
+                try:
+                    ef_text = ef.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    ef_text = ""
+                if "EnableAchievementsWithMods = true" in ef_text.replace(" ", " "):
+                    checks.append(
+                        HealthCheck(
+                            "Plugin enable",
+                            "WARN",
+                            f"{coll.name}: EngineFixes.toml has EnableAchievementsWithMods=true "
+                            "(can make Skyrim 1.6.1130+ disable every plugin)",
+                            remedy="Redeploy; nexus-dl sets that line false",
+                        )
+                    )
+    return checks
+
 def collect_health(
     root: Path,
     *,
@@ -4937,6 +5359,8 @@ def collect_health(
         ("Desktop tools", lambda: _health_capabilities(probes)),
         ("State files", lambda: _health_state_files(scan)),
         ("State locks", lambda: _health_locks(probes, scan)),
+        ("W3 install", lambda: _health_w3_loadout(scan)),
+        ("Plugin enable", lambda: _health_plugin_enablement(scan)),
     ):
         checks.extend(guarded(label, fn))
     return checks

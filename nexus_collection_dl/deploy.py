@@ -22,7 +22,7 @@ import os
 import re
 import stat
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -102,6 +102,11 @@ SKIP_PATTERNS = {
 
 SKIP_EXTENSIONS = {".txt", ".md", ".jpg", ".jpeg", ".png", ".gif", ".pdf", ".log",
                    ".url", ".lnk", ".json"}
+
+# .NET app companions: Foo.exe is dead in the water without these, and
+# SKIP_EXTENSIONS would otherwise eat the .json ones (WitcherScriptMerger
+# shipped without them and could not start).
+_DOTNET_APP_COMPANIONS = (".runtimeconfig.json", ".deps.json")
 
 # Starfield/Skyrim/Fallout INI settings for mod support
 GAME_INI_SETTINGS: dict[str, dict[str, Any]] = {
@@ -246,9 +251,31 @@ class DeployResult:
     warnings: list[str] = field(default_factory=list)
 
 
+def _is_witcher3_game(game_domain: str) -> bool:
+    return game_domain.lower().replace("-", "").replace("_", "") in (
+        "witcher3",
+        "thewitcher3wildhunt",
+    )
+
+
 def _is_bg3_game(game_domain: str) -> bool:
     """Check if this is a Baldur's Gate 3 deployment."""
     return game_domain.lower() in ("baldursgate3", "baldurs_gate_3", "bg3")
+
+
+def _is_vanilla_content0(rel_path: Path) -> bool:
+    """True for paths that would overwrite the game's own content0 tree.
+
+    ``content/content0/...`` is the vanilla script/content tree. A few
+    old-school patch mods ship replacements there; deploying them
+    corrupts the install (Classic scripts over Remastered ones).
+    """
+    parts = [p.lower() for p in rel_path.parts]
+    if not parts:
+        return False
+    if parts[0] == "content" and len(parts) > 1 and parts[1] == "content0":
+        return True
+    return parts[0] == "content0"
 
 
 def classify_file(rel_path: Path, game_domain: str) -> tuple[str, Path] | None:
@@ -272,20 +299,45 @@ def classify_file(rel_path: Path, game_domain: str) -> tuple[str, Path] | None:
     suffix_lower = rel_path.suffix.lower()
     lower_parts = [p.lower() for p in parts]
 
+    # .NET companions ride with the exe even though they look like junk .json
+    dotnet_companion = name_lower.endswith(_DOTNET_APP_COMPANIONS)
+
     # Skip metadata/docs/junk
-    if name_lower in {p.lower() for p in SKIP_PATTERNS}:
-        return None
-    if name_lower.startswith("readme"):
-        return None
-    if name_lower.startswith(("license", "licence")):
-        return None
-    if suffix_lower in SKIP_EXTENSIONS and suffix_lower not in BETHESDA_EXTENSIONS:
-        return None
+    if not dotnet_companion:
+        if name_lower in {p.lower() for p in SKIP_PATTERNS}:
+            return None
+        if name_lower.startswith("readme"):
+            return None
+        if name_lower.startswith(("license", "licence")):
+            return None
+        if suffix_lower in SKIP_EXTENSIONS and suffix_lower not in BETHESDA_EXTENSIONS:
+            return None
     if any(p.lower() in SKIP_PATTERNS for p in parts):
         return None
     # Skip Mac OS metadata folders
     if "__macosx" in lower_parts:
         return None
+
+    # ── Witcher 3: archives are game-root-relative ────────────────────────────
+    # W3 mod zips ship the game's own layout (bin/, Mods/, mods/, dlc/) and
+    # the game reads those from the install root. There is no Data/ layer;
+    # the Bethesda default would file everything under game_dir/Data/.
+    # Two extra wrinkle: bare modX/dlcX folders (author expects a drop into
+    # Mods/ or dlc/) and case splits (mods vs Mods) on a case-sensitive fs.
+    if _is_witcher3_game(game_domain):
+        if len(parts) < 2:
+            return ("root", rel_path)
+        top_lower = parts[0].lower()
+        rest = Path(*parts[1:])
+        if top_lower == "mods":
+            return ("root", Path("Mods") / rest)
+        if top_lower == "dlc":
+            return ("root", Path("dlc") / rest)
+        if top_lower.startswith("mod") and top_lower != "mod":
+            return ("root", Path("Mods") / rel_path)
+        if top_lower.startswith("dlc"):
+            return ("root", Path("dlc") / rel_path)
+        return ("root", rel_path)
 
     # ── BG3-specific handling ──────────────────────────────────────────────────
     if _is_bg3_game(game_domain):
@@ -725,6 +777,19 @@ def classify_files(
             continue
 
         effective_rel = Path(*effective_parts)
+
+        # Never overwrite the game's own content0 tree. Classic Community
+        # Patch-style mods ship content/content0/scripts/...; those are
+        # vanilla replacements and deploying them corrupts the install.
+        if _is_witcher3_game(game_domain) and _is_vanilla_content0(effective_rel):
+            plan.skipped.append((rel, "vanilla content0 overwrite refused"))
+            plan.warnings.append(
+                f"{rel}: targets the game's content0 tree; skipped. "
+                "Overwriting vanilla scripts corrupts the install. "
+                "Install this mod manually if you accept that risk."
+            )
+            continue
+
         result = classify_file(effective_rel, game_domain)
 
         if result is None:
@@ -2139,6 +2204,168 @@ def write_plugins_txt(
     return deploy_tracked_copy(
         src, Path(dest), root, backups, journal, ownership, kind="plugins"
     )
+
+
+def verify_plugins_txt_enabled(
+    dest: Path, expected: Iterable[str]
+) -> list[str]:
+    """Return expected plugin names that are not starred in Plugins.txt.
+
+    Skyrim-style lists mark an active plugin with a leading ``*``. A
+    plugin that is deployed and listed without the star will not load.
+    """
+    if not dest.is_file():
+        return list(expected)
+    active: set[str] = set()
+    listed: set[str] = set()
+    for line in dest.read_text(encoding="utf-8", errors="replace").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s.startswith("*"):
+            active.add(s[1:].strip().lower())
+        else:
+            listed.add(s.lower())
+    out = []
+    for name in expected:
+        n = (name or "").strip()
+        if not n:
+            continue
+        if n.lower() not in active:
+            out.append(n)
+    return out
+
+
+def lock_plugins_txt(dest: Path) -> bool:
+    """Make Plugins.txt read-only so Skyrim AE cannot uncheck every plugin.
+
+    1.6.1130+ is known to rewrite the list without ``*`` on launch (same
+    bug Vortex/MO2 users hit). A read-only file is the community
+    workaround. Returns True when the file is unwritable afterwards.
+    """
+    dest = Path(dest)
+    if not dest.is_file():
+        return False
+    try:
+        mode = dest.stat().st_mode
+        os.chmod(dest, mode & ~0o222)
+    except OSError:
+        return not os.access(dest, os.W_OK)
+    return not os.access(dest, os.W_OK)
+
+
+def unlock_plugins_txt(dest: Path) -> bool:
+    """Restore write permission so we can replace Plugins.txt."""
+    dest = Path(dest)
+    if not dest.is_file():
+        return True
+    try:
+        mode = dest.stat().st_mode
+        os.chmod(dest, mode | 0o200)
+    except OSError:
+        return os.access(dest, os.W_OK)
+    return os.access(dest, os.W_OK)
+
+
+def plugins_txt_is_locked(dest: Path) -> bool:
+    dest = Path(dest)
+    return dest.is_file() and not os.access(dest, os.W_OK)
+
+
+# SKSE "Engine Fixes" on 1.6.1130+ can put the engine into a state that
+# disables every plugin. Nexus staff documented the trigger: the
+# achievements hook. Auto-fix the config when the mod is present.
+_ENGINE_FIXES_REL = Path("Data") / "SKSE" / "Plugins" / "EngineFixes.toml"
+_ENGINE_FIXES_KEYS = {
+    "EnableAchievementsWithMods": "false",
+    "SaveAddedSoundCategories": "false",
+    "SaveScreenshots": "false",
+}
+
+
+def ensure_engine_fixes_mods_ok(game_dir: Path) -> tuple[bool, str | None]:
+    """Force Engine Fixes settings that otherwise disable all plugins.
+
+    Returns (changed, error). Missing file is not an error. A write that
+    cannot be verified returns an error - never claim success.
+    """
+    path = Path(game_dir) / _ENGINE_FIXES_REL
+    if not path.is_file():
+        return False, None
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        return False, exception_reason(e)
+
+    changed = False
+    lines = text.splitlines()
+    out: list[str] = []
+    seen_in_patches: set[str] = set()
+    in_patches = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            in_patches = stripped.lower() == "[patches]"
+            out.append(line)
+            continue
+        if in_patches and "=" in stripped and not stripped.startswith("#"):
+            key = stripped.split("=", 1)[0].strip()
+            if key in _ENGINE_FIXES_KEYS:
+                seen_in_patches.add(key)
+                want = _ENGINE_FIXES_KEYS[key]
+                val = stripped.split("=", 1)[1].split("#", 1)[0].strip().lower()
+                if val != want:
+                    out.append(f"{key} = {want}")
+                    changed = True
+                    continue
+        out.append(line)
+    missing = [k for k in _ENGINE_FIXES_KEYS if k not in seen_in_patches]
+    if missing:
+        # Find [Patches] or add it
+        insert_at = len(out)
+        for i, line in enumerate(out):
+            if line.strip().lower() == "[patches]":
+                insert_at = i + 1
+                break
+        else:
+            out.append("")
+            out.append("[Patches]")
+            insert_at = len(out)
+        for key in missing:
+            out.insert(insert_at, f"{key} = {_ENGINE_FIXES_KEYS[key]}")
+            insert_at += 1
+            changed = True
+
+    if not changed:
+        return False, None
+    data = ("\n".join(out) + "\n").encode("utf-8")
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".enginefixes.")
+    try:
+        os.write(fd, data)
+        os.close(fd)
+        os.replace(tmp, path)
+    except OSError as e:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return False, exception_reason(e)
+    # verify
+    try:
+        check = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        return False, exception_reason(e)
+    for key, want in _ENGINE_FIXES_KEYS.items():
+        if not any(
+            line.strip().startswith(key) and want in line
+            for line in check.splitlines()
+        ):
+            return False, f"could not verify {key}"
+    return True, None
 
 
 def build_game_ini_content(ini_path: Path, game_domain: str) -> str | None:

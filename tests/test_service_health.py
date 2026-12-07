@@ -473,18 +473,18 @@ def test_guarded_probe_failure_renders_one_error_line_and_keeps_the_rest():
     labels = [c.label for c in checks]
     assert "API key" in labels
     assert "State locks" in labels
-    # All seven checks are present even with one failing.
-    assert len(checks) == 7
+    # All eight checks are present even with one failing.
+    assert len(checks) == 8
 
 
-def test_collect_health_returns_all_seven_checks_in_order():
+def test_collect_health_returns_all_checks_in_order():
     labels = [c.label for c in run_checks(probes=fake_probes(
         notification_setting=lambda: CINNAMON,
         notifications_enabled=lambda: True,
     ))]
     assert labels == [
         "User config", "API key", "nxm handler", "Notifications",
-        "Desktop tools", "State files", "State locks",
+        "Desktop tools", "State files", "State locks", "W3 install",
     ]
 
 

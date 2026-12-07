@@ -16,6 +16,7 @@ STEAM_APP_IDS = {
     "morrowind": "22320",
     "enderal": "933480",
     "enderalspecialedition": "976620",
+    "witcher3": "292030",
 }
 
 # Common Steam install locations on Linux

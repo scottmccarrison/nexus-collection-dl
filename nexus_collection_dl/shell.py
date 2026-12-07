@@ -256,6 +256,26 @@ _COMMAND_HELP = (
     _CommandHelp(
         "/bug-report", "show diagnostic info for a bug report", ("/bug-report",)
     ),
+    _CommandHelp(
+        "/launch", "start the game for a profile", ("/launch <profile> [<config>]",)
+    ),
+    _CommandHelp(
+        "/manual-group", "manage standalone mod groups", (
+            "/manual-group",
+            "/manual-group create <name> <game>",
+            "/manual-group add <group> <ref>",
+            "/manual-group delete <group>",
+        ),
+    ),
+    _CommandHelp(
+        "/conflicts", "check for conflicts between mods", ("/conflicts <dir>",)
+    ),
+    _CommandHelp(
+        "/logs", "show errors from game logs", ("/logs <game> [--game-dir <path>]",)
+    ),
+    _CommandHelp(
+        "/troubleshoot", "find the broken mod", ("/troubleshoot <dir> [--game-dir <path>]",)
+    ),
 )
 
 # Command word (no slash) -> help spec. Every key of _COMMANDS has one:
@@ -595,7 +615,7 @@ class _ShellSession:
     def run(self) -> int:
         """Run the REPL until quit or end of input. Always exits 0."""
         self._splash()
-        self._emit(
+        self.console.print(
             "[dim]Type[/dim] [cyan]/help[/cyan] [dim]for commands,"
             " [cyan]/quit[/cyan] [dim]to exit.[/dim]"
         )
@@ -1815,6 +1835,14 @@ class _ShellSession:
             resolve_profile,
             set_game_dir,
         )
+
+        def _unquote(s: str) -> str:
+            """Strip surrounding quotes from an argument."""
+            s = s.strip()
+            if len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
+                return s[1:-1]
+            return s
+
         parts = rest.split(None, 1)
         if not parts:
             self._profile_list()
@@ -1842,7 +1870,7 @@ class _ShellSession:
                     self.console.print("Usage: /profile add <id> <collection-or-mod>")
                     return
                 pid = resolve_profile(a[0])
-                kind, ref = detect_ref(a[1])
+                kind, ref = detect_ref(_unquote(a[1]))
                 status = add_to_profile(pid, kind, ref)
                 if status == "already_present":
                     self.console.print(
@@ -1856,7 +1884,7 @@ class _ShellSession:
                     self.console.print("Usage: /profile remove <id> <collection-or-mod>")
                     return
                 pid = resolve_profile(a[0])
-                kind, ref = detect_ref(a[1])
+                kind, ref = detect_ref(_unquote(a[1]))
                 status = remove_from_profile(pid, kind, ref)
                 if status == "not_present":
                     self.console.print(
@@ -1971,6 +1999,221 @@ class _ShellSession:
         self.console.print(f"  games:           {', '.join(d['config']['games'])}")
         self.console.print(f"  profiles:        {d['profiles']}")
 
+    def _cmd_launch(self, rest: str) -> None:
+        """Start the game for a profile.
+
+        /launch <profile> [<config>]
+        """
+        parts = rest.split(None, 1)
+        if not parts:
+            self.console.print("Usage: /launch <profile> [<config>]")
+            return
+        from .launch import LaunchError, launch
+        from .profiles import resolve_profile
+        try:
+            pid = resolve_profile(parts[0])
+            config = parts[1] if len(parts) > 1 else None
+            result = launch(pid, config)
+        except LaunchError as e:
+            self._emit_error(str(e))
+            return
+        self.console.print(f"[green]Launched:[/green] {escape(' '.join(result['command']))}")
+        self.console.print(f"  pid: {result['pid']}  config: {result['config']}")
+
+    def _cmd_manual_group(self, rest: str) -> None:
+        """Manage manual groups (standalone mods outside collections).
+
+        /manual-group                              list groups
+        /manual-group create <name> <game>         create a group
+        /manual-group add <group> <ref>            add a mod
+        /manual-group remove <group> <mod>         remove a mod
+        /manual-group delete <group>               delete a group
+        """
+        from .manual_groups import (
+            GroupError,
+            delete_group,
+            group_dir,
+            list_groups,
+            resolve_group,
+        )
+        parts = rest.split(None, 1)
+        if not parts:
+            groups = list_groups()
+            if not groups:
+                self.console.print("No manual groups. Create one with /manual-group create <name> <game>")
+                return
+            from rich.table import Table
+            table = Table(title="Manual groups")
+            table.add_column("ID", style="cyan")
+            table.add_column("Name", style="bold")
+            table.add_column("Game", style="dim")
+            for g in groups:
+                table.add_row(str(g.get("id", "")), g.get("name", ""), g.get("game", ""))
+            self.console.print(table)
+            return
+        action = parts[0].lower()
+        args = parts[1] if len(parts) > 1 else ""
+        try:
+            if action == "create":
+                a = args.split(None, 1)
+                if len(a) < 2:
+                    self.console.print("Usage: /manual-group create <name> <game>")
+                    return
+                from .manual_groups import create_group
+                gid = create_group(a[0], game=a[1])
+                self.console.print(f"[green]Group {gid} created:[/green] {escape(a[0])}")
+            elif action == "add":
+                a = args.split(None, 1)
+                if len(a) < 2:
+                    self.console.print("Usage: /manual-group add <group> <ref>")
+                    return
+                from .manual_groups import group_dir
+                from .service import ModManagerService
+                name = resolve_group(a[0])
+                gdir = group_dir(name)
+                svc = ModManagerService()
+                from .profiles import detect_ref
+                kind, val = detect_ref(a[1])
+                if kind == "mod":
+                    svc.add_mod(val, gdir)
+                else:
+                    svc.add_local(a[1], gdir)
+                self.console.print(f"[green]Added to group {escape(name)}.[/green]")
+            elif action == "remove":
+                self.console.print("[yellow]Group mod removal is not yet implemented.[/yellow]")
+            elif action == "delete":
+                name = resolve_group(args)
+                delete_group(name)
+                self.console.print(f"[green]Group {escape(name)} deleted.[/green]")
+            else:
+                self.console.print(f"Unknown action {escape(action)}. Try /help /manual-group")
+        except GroupError as e:
+            self._emit_error(str(e))
+
+    def _cmd_conflicts(self, rest: str) -> None:
+        """Check for conflicts between mods.
+
+        /conflicts <dir>   report file overlaps and plugin conflicts
+        """
+        if not rest.strip():
+            self.console.print("Usage: /conflicts <collection-dir>")
+            return
+        from .conflicts import check_conflicts, format_report
+        from .state import CollectionState
+        try:
+            mods_dir = Path(rest.strip())
+            state = CollectionState(mods_dir)
+            state.load()
+        except Exception as e:
+            self._emit_error(str(e))
+            return
+        report = check_conflicts(state.mods, mods_dir)
+        if report.total == 0:
+            self.console.print("[green]No conflicts found.[/green]")
+        else:
+            self.console.print(format_report(report))
+
+    def _cmd_logs(self, rest: str) -> None:
+        """Show errors from game logs.
+
+        /logs <game> [--game-dir <path>]
+        """
+        parts = rest.split()
+        if not parts:
+            self.console.print("Usage: /logs <game> [--game-dir <path>]")
+            return
+        game = parts[0]
+        game_dir = None
+        if "--game-dir" in parts:
+            idx = parts.index("--game-dir")
+            if idx + 1 < len(parts):
+                game_dir = Path(parts[idx + 1])
+        from .game_logs import (
+            get_log_config,
+            list_known_games,
+            read_game_logs,
+            summarize_logs,
+        )
+        if get_log_config(game) is None:
+            known = ", ".join(list_known_games())
+            self._emit_error(f"No log config for game {game!r}. Known: {known}")
+            return
+        if game_dir is None:
+            self._emit_error("Pass --game-dir to point at the game installation.")
+            return
+        entries = read_game_logs(game, game_dir)
+        if not entries:
+            self.console.print("[green]No error evidence found in game logs.[/green]")
+            return
+        summary = summarize_logs(entries)
+        self.console.print(f"[bold]Game log errors[/bold] ({game})")
+        self.console.print(f"  errors: {summary.get('error', 0)}  warnings: {summary.get('warning', 0)}")
+        for e in entries[:20]:
+            style = "red" if e.severity == "error" else "yellow"
+            self.console.print(f"  [{style}]{e.severity}[/{style}] {e.file}:{e.line_number}")
+            self.console.print(f"    {e.description}: {escape(e.text[:100])}")
+        if len(entries) > 20:
+            self.console.print(f"  ... and {len(entries) - 20} more")
+
+    def _cmd_troubleshoot(self, rest: str) -> None:
+        """Find the broken mod via log analysis and guided bisection.
+
+        /troubleshoot <dir> [--game-dir <path>]
+        """
+        parts = rest.split()
+        if not parts:
+            self.console.print("Usage: /troubleshoot <collection-dir> [--game-dir <path>]")
+            return
+        mods_dir = Path(parts[0])
+        game_dir = None
+        if "--game-dir" in parts:
+            idx = parts.index("--game-dir")
+            if idx + 1 < len(parts):
+                game_dir = Path(parts[idx + 1])
+        from .state import CollectionState
+        from .troubleshoot import (
+            analyze_logs,
+            next_split,
+            record_result,
+            start_bisection,
+        )
+        try:
+            state = CollectionState(mods_dir)
+            state.load()
+        except Exception as e:
+            self._emit_error(str(e))
+            return
+        mod_names = [m.name or m.filename for m in state.mods.values()]
+
+        # Layer 1: log analysis
+        if game_dir and state.game_domain:
+            findings = analyze_logs(state.game_domain, game_dir, mod_names)
+            high_conf = [f for f in findings if f.confidence == "high"]
+            if high_conf:
+                self.console.print("[bold]Found likely culprits in game logs:[/bold]")
+                for f in high_conf[:5]:
+                    self.console.print(f"  [red]![/red] {escape(f.mod_name)}: {escape(f.description)}")
+                return
+
+        # Layer 2: guided bisection
+        if len(mod_names) < 2:
+            self.console.print("Not enough mods to bisect.")
+            return
+        self.console.print(f"[bold]Guided bisection[/bold] ({len(mod_names)} mods)")
+        self.console.print("Test half your mods at a time. Launch the game and report.")
+        bs_state = start_bisection(mod_names)
+        while bs_state.remaining > 1:
+            half_a, _ = next_split(bs_state)
+            self.console.print(f"\n[bold]Test {bs_state.iterations + 1}[/bold] ({bs_state.remaining} candidates)")
+            self.console.print(f"  Deploy {len(half_a)} mods and launch the game.")
+            answer = input("  Still broken? [y/n] > ").strip().lower()
+            broken = answer in ("y", "yes", "")
+            culprit = record_result(bs_state, half_a, broken)
+            if culprit:
+                self.console.print(f"\n[red]Culprit found:[/red] {escape(culprit)}")
+                return
+        self.console.print(f"\n[red]Culprit found:[/red] {escape(bs_state.candidates[0])}")
+
     def _cmd_config(self, rest: str) -> None:
         """Show or change the collections root.
 
@@ -2016,6 +2259,11 @@ class _ShellSession:
         "/profile": _cmd_profile,
         "/bug": _cmd_bug,
         "/bug-report": _cmd_bug_report,
+        "/launch": _cmd_launch,
+        "/manual-group": _cmd_manual_group,
+        "/conflicts": _cmd_conflicts,
+        "/logs": _cmd_logs,
+        "/troubleshoot": _cmd_troubleshoot,
     }
 
 

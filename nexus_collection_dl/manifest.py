@@ -252,10 +252,16 @@ def _parse_collection_json(data: dict[str, Any]) -> CollectionManifest:
     if load_order:
         # loadOrder entries: {"enabled": true, "id": "foo.esm", "name": "foo.esm", ...}
         for entry in load_order:
-            plugins.append({
-                "filename": entry.get("name", entry.get("id", "")),
-                "enabled": entry.get("enabled", True),
-            })
+            # loadOrder entries are either a dict ({name, enabled}) or a
+            # bare plugin filename string. The string form shows up in
+            # community collections and used to crash the parser.
+            if isinstance(entry, str):
+                plugins.append({"filename": entry, "enabled": True})
+            elif isinstance(entry, dict):
+                plugins.append({
+                    "filename": entry.get("name", entry.get("id", "")),
+                    "enabled": entry.get("enabled", True),
+                })
     elif plugins_raw:
         # Fallback to plugins array if loadOrder is empty
         plugins = plugins_raw

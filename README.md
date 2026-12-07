@@ -2,11 +2,15 @@
 
 Download and manage [Nexus Mods](https://www.nexusmods.com/) collections on Linux and macOS. Works with any game - Baldur's Gate 3, Starfield, Cyberpunk 2077, you name it.
 
+**An interactive shell and CLI.** Open a shell with `nexus-dl` and manage mods with commands like `/sync`, `/deploy`, `/profile`. Or script it with `nexus-dl sync`, `nexus-dl deploy`, `nexus-dl profiles use`. Switch between mod sets, detect conflicts before they break your game, and troubleshoot broken mods with guided bisection.
+
+**Made by a modder, for modders.** I've been playing and modding games for many years. I built this tool because I wanted something I'd actually use to play Skyrim and Witcher 3 - a tool that gets out of your way and helps when things break.
+
 ## Quick start
 
 ```bash
 # Install
-uv tool install "nexus-collection-dl @ git+https://github.com/scottmccarrison/nexus-collection-dl@main"
+uv tool install nexus-collection-dl
 
 # Configure (detects Steam, asks where collections live)
 nexus-dl setup
@@ -42,20 +46,55 @@ Or just run `nexus-dl` after setup to open the interactive shell.
 
 Every command takes `--help` for its options. Add `--json` before any command for machine-readable output.
 
+## Witcher 3 notes
+
+W3 modding has a few rules that are not obvious from the Nexus page.
+
+**Game generation.** Mods are tagged for Classic (1.32), Next-Gen (4.x), or Remastered (5.x). On a Remastered install, prefer Remastered-tagged collections. Classic mods often fail to compile or merge cleanly against 5.x scripts; nexus-dl will warn and leave those files unmerged rather than ship a broken merge.
+
+**Script conflicts.** If two mods replace the same game script, deploy merges them into `Mods/mod0000_nexusdl_merged`. Clean merges only; a conflict is left alone rather than shipped with markers. Same-generation Remastered mods that edit different parts of a file usually merge. Classic-era mods against a 5.x game often do not (the vanilla text drifted). Check `nexus-dl health` - it reports which conflicts are merged and which still need Script Merger. One mod still wins an unmerged collision at load time, so some mods can be inert until that file is merged.
+
+**First boot after deploy.** The game recompiles its script cache after script changes. The first launch can look stuck on the loading screen for several minutes while that finishes. Force-killing mid-compile leaves the cache dirty; wait, or kill and relaunch once if it exceeds ten minutes.
+
+**ASI loader mods.** Some mods (first person, certain utilities) use a proxy DLL (`winmm.dll` next to `*.asi`). On Proton the game will load Wine's builtin DLL instead unless you override it:
+
+```bash
+# Steam launch options
+WINEDLLOVERRIDES="winmm=n,b" %command%
+```
+
+or set `winmm` = `native,builtin` in the prefix's `HKCU\Software\Wine\DllOverrides`. Without that, those mods are silently inactive.
+
+**Mods the game turns off.** If the game rejects a mod (Mod Verification dialog), deploy leaves it disabled on later runs and says so. Retry with `nexus-dl deploy <dir> --force-enable <mod>` or Options > Mods in game.
+
 ## Installation
 
-Python 3.10+ required.
+Python 3.10+ required. PyPI packages are published with each GitHub release.
 
 **With `uv tool` (recommended):**
 
 ```bash
-uv tool install "nexus-collection-dl @ git+https://github.com/scottmccarrison/nexus-collection-dl@main"
+uv tool install nexus-collection-dl
 ```
 
 **With `pip`:**
 
 ```bash
-pip install "nexus-collection-dl @ git+https://github.com/scottmccarrison/nexus-collection-dl@main"
+pip install nexus-collection-dl
+```
+
+**Upgrade:**
+
+```bash
+uv tool upgrade nexus-collection-dl
+# or
+pip install -U nexus-collection-dl
+```
+
+**From source** (git, if you need a branch that is not on PyPI yet):
+
+```bash
+uv tool install "nexus-collection-dl @ git+https://github.com/scottmccarrison/nexus-collection-dl@beta"
 ```
 
 **With Docker (includes LOOT plugin sorting):**
@@ -115,20 +154,34 @@ Premium users download directly through the API. Free users register a pending d
 
 The tool generates `Plugins.txt` from the collection's manifest order. For Bethesda games (Skyrim, Fallout, Starfield), it also writes the `*Custom.ini` needed for mods to load. With `libloot` installed, plugins are LOOT-sorted instead of using manifest order.
 
+**Skyrim 1.6.1130+ plugin enables.** That game build can uncheck every plugin on launch (Vortex and MO2 users hit the same bug). Files in `Data/` are not enough: a plugin listed in `Plugins.txt` without a leading `*` will not load. After deploy, nexus-dl writes `*` entries and locks `Plugins.txt` read-only. Unlock the file only if you need the in-game Creations menu to change the list, then run deploy again to re-lock. `nexus-dl health` reports plugins that are deployed but inactive.
+
+**Engine Fixes.** If `Data/SKSE/Plugins/EngineFixes.toml` is present, deploy sets `EnableAchievementsWithMods = false` (that hook can put 1.6.1130+ into a state that disables all plugins). It also sets `SaveAddedSoundCategories` and `SaveScreenshots` to false. Change those lines yourself only if you know you need them.
+
+**If a house or quest looks vanilla**, the plugin is probably not enabled. Check `nexus-dl health` ("Plugin enable") before blaming the mod.
+
 ## Upgrading and downgrading
 
 The tool checks GitHub for newer versions on every command. In the shell, `/update` shows the current version and how to upgrade.
 
-**Upgrade:**
+**Upgrade** (installed from PyPI):
 
 ```bash
-uv tool install --from git+https://github.com/scottmccarrison/nexus-collection-dl@main nexus-collection-dl --force
+uv tool upgrade nexus-collection-dl
+# or
+pip install -U nexus-collection-dl
 ```
 
-**Downgrade** (replace `0.4.0` with the version you want):
+If you installed from git, `uv tool upgrade` stays on that git source. Switch to the PyPI package with:
 
 ```bash
-uv tool install --from git+https://github.com/scottmccarrison/nexus-collection-dl@v0.4.0 nexus-collection-dl --force
+uv tool install nexus-collection-dl --force
+```
+
+**Downgrade** (replace `0.7.0` with the version you want):
+
+```bash
+uv tool install nexus-collection-dl==0.7.0
 ```
 
 Config, handler mappings, and collection state survive both. Features from a newer version are unavailable in an older one.
