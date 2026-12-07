@@ -4698,13 +4698,21 @@ def _select_mod_file(
 
 @dataclass
 class HealthCheck:
-    """One line of the /status health report (see collect_health)."""
+    """One line of the health report (see collect_health).
+
+    ``detail`` / ``remedy`` are the technical strings (bug reports,
+    --verbose). ``title`` / ``means`` / ``fix`` are the plain-language
+    copy for the default ``nexus-dl health`` screen.
+    """
 
     label: str
     # "OK", "WARN", or "ERROR" (ERROR = the check itself failed).
     status: str
     detail: str
     remedy: str | None = None
+    title: str | None = None
+    means: str | None = None
+    fix: str | None = None
 
 
 def _probe_api_key_source() -> tuple[str | None, str | None]:
@@ -4843,6 +4851,12 @@ def _health_api_key(
             "WARN",
             "not set",
             f"export {ENV_VAR_NAME} or run 'nexus-dl handler set-api-key'",
+            title="nexus-dl cannot log in to Nexus Mods",
+            means=(
+                "Without a Nexus API key the tool cannot download mods "
+                "from the website."
+            ),
+            fix="nexus-dl handler set-api-key",
         )
     ]
 
@@ -4858,6 +4872,12 @@ def _health_handler(probes: HealthProbes) -> list[HealthCheck]:
                 "not installed",
                 "Install with 'nexus-dl handler install' to handle "
                 "nxm:// clicks.",
+                title="Clicking Download on Nexus does not open nexus-dl",
+                means=(
+                    "The website button sends a special link (nxm://) to "
+                    "your computer. Nothing is listening for that link yet."
+                ),
+                fix="nexus-dl handler install",
             )
         ]
     if not info.get("executable_exists"):
@@ -4870,6 +4890,12 @@ def _health_handler(probes: HealthProbes) -> list[HealthCheck]:
                 f"installed but its executable is missing{where}",
                 "Re-run 'nexus-dl handler install' to point the desktop "
                 "entry at a working nexus-dl.",
+                title="Clicking Download on Nexus does not open nexus-dl",
+                means=(
+                    "The desktop shortcut is installed but points at a "
+                    "program that is no longer there (often after a reinstall)."
+                ),
+                fix="nexus-dl handler install",
             )
         ]
     if info.get("is_default"):
@@ -4889,6 +4915,9 @@ def _health_handler(probes: HealthProbes) -> list[HealthCheck]:
                 f"installed but not the default (current default: {current})",
                 "Re-run 'nexus-dl handler install' to take back the "
                 "nxm:// default.",
+                title="Another program is handling Nexus Download clicks",
+                means="Your browser will not hand those clicks to nexus-dl.",
+                fix="nexus-dl handler install",
             )
         ]
     if info.get("xdg_mime_available"):
@@ -5204,6 +5233,13 @@ def _health_plugin_enablement(scan: CollectionScan) -> list[HealthCheck]:
                             "Redeploy so nexus-dl rewrites and locks Plugins.txt "
                             "read-only (same workaround Vortex/MO2 users use)"
                         ),
+                        title="Skyrim turned all of your mods off",
+                        means=(
+                            "This game version sometimes unchecks every plugin "
+                            "when it starts. Files on disk are not enough; they "
+                            "must stay switched on in the game's plugin list."
+                        ),
+                        fix="nexus-dl profiles use <profile>",
                     )
                 )
             else:
@@ -5224,6 +5260,13 @@ def _health_plugin_enablement(scan: CollectionScan) -> list[HealthCheck]:
                     f"{coll.name}: deployed but missing from Plugins.txt: "
                     + ", ".join(not_listed[:6]),
                     remedy="Redeploy so nexus-dl writes the game's plugin list",
+                    title=f"A mod for {coll.name} is installed but not in the game's plugin list",
+                    means=(
+                        "The files are in the game folder, but the game does "
+                        "not know it should load them. This is why a house or "
+                        "quest can look completely normal (vanilla)."
+                    ),
+                    fix="nexus-dl profiles use <profile>",
                 )
             )
         if (
@@ -5240,6 +5283,12 @@ def _health_plugin_enablement(scan: CollectionScan) -> list[HealthCheck]:
                     f"{coll.name}: Plugins.txt is writable; the game may uncheck "
                     "plugins on launch (Skyrim 1.6.1130+)",
                     remedy="Redeploy to lock Plugins.txt read-only",
+                    title="Your game plugin list is not locked",
+                    means=(
+                        "Skyrim can uncheck every mod when it starts. Locking "
+                        "the list stops that."
+                    ),
+                    fix="nexus-dl profiles use <profile>",
                 )
             )
         if not missing_star and not not_listed and deployed_plugins:
