@@ -6,8 +6,7 @@
 #     --index-url https://test.pypi.org/simple/ \
 #     --extra-index-url https://pypi.org/simple/
 #
-# Auth: repository secret TEST_PYPI_API_TOKEN, or Trusted Publishing
-# configured on test.pypi.org for this workflow (environment testpypi).
+# Auth: PyPI Trusted Publisher on test.pypi.org (OIDC). No API token.
 name: Publish to TestPyPI
 
 on:
@@ -20,6 +19,9 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     environment: testpypi
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
 
@@ -37,5 +39,4 @@ jobs:
         with:
           repository-url: https://test.pypi.org/legacy/
           packages-dir: dist/
-          password: ${{ secrets.TEST_PYPI_API_TOKEN }}
           skip-existing: true
