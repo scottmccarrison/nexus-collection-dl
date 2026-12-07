@@ -78,19 +78,35 @@ def _decode_script(data: bytes) -> str:
         return data.decode("latin1", errors="replace")
 
 
-def _write_vanilla_style(text: str, dest: Path, vanilla: Path) -> None:
-    """Write merged text the way vanilla is stored: no BOM, CRLF newlines.
+def _vanilla_encoding(data: bytes) -> str:
+    """Codec name matching how vanilla stores this script.
 
-    5.02 vanilla is no-BOM. We emit UTF-8 without BOM and \\r\\n line
-    endings (dominant in every W3 script we have measured).
+    Classic W3 shipped UTF-16 (often with BOM). Remastered 5.02 vanilla
+    is UTF-8 with no BOM. Merged output must match or the game's script
+    compiler can reject the file.
+    """
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return "utf-16"
+    if data[:3] == b"\xef\xbb\xbf":
+        return "utf-8-sig"
+    return "utf-8"
+
+
+def _write_vanilla_style(text: str, dest: Path, vanilla: Path) -> None:
+    """Write merged text the way vanilla is stored.
+
+    Matches vanilla's encoding (UTF-8, UTF-8 BOM, or UTF-16) and newline
+    style. Classic-era scripts are UTF-16; 5.02 vanilla is UTF-8 no BOM
+    with CRLF.
     """
     data = vanilla.read_bytes()
     uses_crlf = b"\r\n" in data
+    encoding = _vanilla_encoding(data)
     out = text.replace("\r\n", "\n")
     if uses_crlf:
         out = out.replace("\n", "\r\n")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(out.encode("utf-8"))
+    dest.write_bytes(out.encode(encoding))
 
 
 def _diff3_merge(base: str, mine: str, theirs: str, workdir: Path, label: str) -> tuple[str, bool]:
