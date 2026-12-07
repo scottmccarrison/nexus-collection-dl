@@ -333,3 +333,67 @@ def test_merge_plan_scripts_survives_binary_script_bytes(tmp_path: Path):
     )
     assert written == []
     assert report.errors or report.conflicts
+
+
+def test_write_merged_mod_matches_utf16_vanilla(tmp_path: Path):
+    """Classic vanilla is UTF-16; merged output must match or the compiler rejects it."""
+    vanilla_root = tmp_path / "content0"
+    classic = BASE.encode("utf-16")
+    _write(vanilla_root / "scripts" / "game" / "a.ws", classic)
+    _write(
+        tmp_path / "Mods" / "modA" / "content" / "scripts" / "game" / "a.ws",
+        BASE.replace("    // vanilla head", "    // A").encode("utf-16"),
+    )
+    _write(
+        tmp_path / "Mods" / "modB" / "content" / "scripts" / "game" / "a.ws",
+        BASE.replace("    // vanilla tail", "    // B").encode("utf-16"),
+    )
+    dest_root = tmp_path / "game" / "Mods"
+    report = merge_collisions(
+        vanilla_root=vanilla_root,
+        contributed_by_mod={
+            "modA": ["Mods/modA/content/scripts/game/a.ws"],
+            "modB": ["Mods/modB/content/scripts/game/a.ws"],
+        },
+        staging_roots={
+            "modA": tmp_path / "Mods" / "modA",
+            "modB": tmp_path / "Mods" / "modB",
+        },
+    )
+    written = write_merged_mod(report, vanilla_root=vanilla_root, dest_root=dest_root)
+    assert report.clean
+    assert len(written) == 1
+    data = written[0].read_bytes()
+    assert data[:2] in (b"\xff\xfe", b"\xfe\xff"), data[:8]
+    assert "// A" in data.decode("utf-16")
+    assert "// B" in data.decode("utf-16")
+
+
+def test_write_merged_mod_keeps_utf8_no_bom_for_remastered(tmp_path: Path):
+    vanilla_root = tmp_path / "content0"
+    _write(vanilla_root / "scripts" / "game" / "a.ws", BASE.replace("\n", "\r\n"))
+    _write(
+        tmp_path / "Mods" / "modA" / "content" / "scripts" / "game" / "a.ws",
+        BASE.replace("    // vanilla head", "    // A").replace("\n", "\r\n"),
+    )
+    _write(
+        tmp_path / "Mods" / "modB" / "content" / "scripts" / "game" / "a.ws",
+        BASE.replace("    // vanilla tail", "    // B").replace("\n", "\r\n"),
+    )
+    dest_root = tmp_path / "game" / "Mods"
+    report = merge_collisions(
+        vanilla_root=vanilla_root,
+        contributed_by_mod={
+            "modA": ["Mods/modA/content/scripts/game/a.ws"],
+            "modB": ["Mods/modB/content/scripts/game/a.ws"],
+        },
+        staging_roots={
+            "modA": tmp_path / "Mods" / "modA",
+            "modB": tmp_path / "Mods" / "modB",
+        },
+    )
+    written = write_merged_mod(report, vanilla_root=vanilla_root, dest_root=dest_root)
+    assert written
+    data = written[0].read_bytes()
+    assert not data.startswith(b"\xef\xbb\xbf")
+    assert not data.startswith(b"\xff\xfe") and not data.startswith(b"\xfe\xff")
