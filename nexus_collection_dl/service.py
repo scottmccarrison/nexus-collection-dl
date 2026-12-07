@@ -5049,6 +5049,102 @@ def _health_w3_loadout(scan: CollectionScan) -> list[HealthCheck]:
     return checks
 
 
+
+
+def _health_plugin_enablement(scan: CollectionScan) -> list[HealthCheck]:
+    """Bethesda plugins present on disk but inactive in the game's list.
+
+    Skyrim-style Plugins.txt marks an active plugin with a leading ``*``.
+    Files that are deployed but listed without the star will not load:
+    deployed != enabled. A game rewrite after a failed master can also
+    strip the star; redeploy restores it.
+    """
+    from .deploy import get_plugins_txt_dest
+    from .steam import find_proton_prefix
+
+    checks: list[HealthCheck] = []
+    for coll in scan.collections:
+        domain = (coll.game_domain or "").lower()
+        if domain not in (
+            "skyrimspecialedition",
+            "skyrim",
+            "skyrimse",
+            "fallout4",
+            "falloutnewvegas",
+            "oblivion",
+        ):
+            continue
+        try:
+            state = CollectionState(coll.path)
+            state.load()
+        except Exception as e:
+            checks.append(
+                HealthCheck(
+                    "Plugin enable",
+                    "ERROR",
+                    f"{coll.name}: could not read state ({type(e).__name__})",
+                )
+            )
+            continue
+        prefix = find_proton_prefix(state.game_domain or domain)
+        dest = get_plugins_txt_dest(prefix, state.game_domain or domain) if prefix else None
+        if dest is None or not dest.is_file():
+            continue
+        active: set[str] = set()
+        inactive: list[str] = []
+        for line in dest.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            name = s.removeprefix("*")
+            if s.startswith("*"):
+                active.add(name.lower())
+            elif name.lower().endswith((".esp", ".esm", ".esl")):
+                inactive.append(name)
+        deployed_plugins = []
+        for rec in state.deployed_files or []:
+            dest_path = str(rec.get("dest") or "")
+            name = Path(dest_path).name
+            if name.lower().endswith((".esp", ".esm", ".esl")):
+                deployed_plugins.append(name)
+        missing_star = [
+            n for n in deployed_plugins
+            if n.lower() not in active and n in inactive
+        ]
+        not_listed = [
+            n for n in deployed_plugins
+            if n.lower() not in active and n not in inactive
+        ]
+        if missing_star:
+            checks.append(
+                HealthCheck(
+                    "Plugin enable",
+                    "WARN",
+                    f"{coll.name}: listed but inactive (no * in Plugins.txt): "
+                    + ", ".join(missing_star[:6]),
+                    remedy="Redeploy (profiles use / deploy) to rewrite Plugins.txt with * enabled",
+                )
+            )
+        if not_listed:
+            checks.append(
+                HealthCheck(
+                    "Plugin enable",
+                    "WARN",
+                    f"{coll.name}: deployed but missing from Plugins.txt: "
+                    + ", ".join(not_listed[:6]),
+                    remedy="Redeploy so nexus-dl writes the game's plugin list",
+                )
+            )
+        if not missing_star and not not_listed and deployed_plugins:
+            checks.append(
+                HealthCheck(
+                    "Plugin enable",
+                    "OK",
+                    f"{coll.name}: {len(deployed_plugins)} plugin(s) enabled",
+                )
+            )
+    return checks
+
 def collect_health(
     root: Path,
     *,
@@ -5089,6 +5185,7 @@ def collect_health(
         ("State files", lambda: _health_state_files(scan)),
         ("State locks", lambda: _health_locks(probes, scan)),
         ("W3 install", lambda: _health_w3_loadout(scan)),
+        ("Plugin enable", lambda: _health_plugin_enablement(scan)),
     ):
         checks.extend(guarded(label, fn))
     return checks
