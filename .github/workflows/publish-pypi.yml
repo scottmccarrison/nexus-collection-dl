@@ -1,8 +1,9 @@
-# Publish to PyPI. Triggered by a GitHub release (normal path) or
-# workflow_dispatch (manual, e.g. first 0.6.1 upload without a fake release).
+# Publish to PyPI when a GitHub release is published, or by manual
+# dispatch for a dry recovery run.
 #
-# Auth: PyPI Trusted Publisher on pypi.org (this workflow, environment
-# pypi), or secret PYPI_API_TOKEN as fallback.
+# Auth: PyPI Trusted Publisher (OIDC). No API token. The publish job
+# only runs on main or a v* tag, after tests pass, and only when the
+# built version matches the tag (release path) or pyproject (dispatch).
 name: Publish to PyPI
 
 on:
@@ -12,12 +13,32 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Test
+        run: python -m pytest tests/ -q
+
   publish:
+    needs: test
     runs-on: ubuntu-latest
     environment: pypi
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
 
@@ -25,13 +46,41 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Restrict to main or a v* tag
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          ref="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_REF_TYPE}" = "branch" ] && [ "$ref" != "main" ]; then
+            echo "workflow_dispatch is only allowed from main or a v* tag (got $ref)" >&2
+            exit 1
+          fi
+
       - name: Build
         run: |
           python -m pip install --upgrade pip build
           python -m build
+          python - <<'PY'
+          import pathlib, re, sys
+          text = pathlib.Path("pyproject.toml").read_text()
+          m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.M)
+          if not m:
+              sys.exit("no version in pyproject.toml")
+          print("pyproject version:", m.group(1))
+          pathlib.Path("/tmp/pkg_version").write_text(m.group(1))
+          PY
+
+      - name: Check tag matches package version
+        if: github.event_name == 'release'
+        run: |
+          pkg="$(cat /tmp/pkg_version)"
+          tag="${GITHUB_REF_NAME}"
+          tag="${tag#v}"
+          if [ "$tag" != "$pkg" ]; then
+            echo "release tag $GITHUB_REF_NAME does not match package version $pkg" >&2
+            exit 1
+          fi
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/
-          password: ${{ secrets.PYPI_API_TOKEN }}

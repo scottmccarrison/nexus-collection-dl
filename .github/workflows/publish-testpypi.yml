@@ -1,7 +1,12 @@
 # Dry-run publish to TestPyPI. Manual trigger only.
 #
-# Auth: PyPI Trusted Publisher on test.pypi.org (this workflow,
-# environment testpypi), or secret TEST_PYPI_API_TOKEN as fallback.
+# Proves build + upload before we touch the real index. On TestPyPI,
+# install with:
+#   pip install nexus-collection-dl \
+#     --index-url https://test.pypi.org/simple/ \
+#     --extra-index-url https://pypi.org/simple/
+#
+# Auth: PyPI Trusted Publisher on test.pypi.org (OIDC). No API token.
 name: Publish to TestPyPI
 
 on:
@@ -9,12 +14,14 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     environment: testpypi
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
 
@@ -33,6 +40,3 @@ jobs:
           repository-url: https://test.pypi.org/legacy/
           packages-dir: dist/
           skip-existing: true
-          # Empty password -> trusted publishing (OIDC). Set the secret
-          # to use an API token instead.
-          password: ${{ secrets.TEST_PYPI_API_TOKEN }}
