@@ -4,6 +4,103 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.0] - 2026-12-07
+
+Know what breaks before you launch. Conflict detection is the headline:
+file overlap on every mod change, plugin record conflicts for Bethesda
+games, and a standalone report you can run any time. W3 and Skyrim
+install-layer work is bug fixes on the path from sync to a game that
+actually loads the mods.
+
+### Added
+
+- **Conflict detection.** `nexus-dl conflicts <dir>` (shell: `/conflicts`)
+  reports file overlap and, for Bethesda plugins, record conflicts in
+  ESP/ESM. Runs automatically when mods are added, imported, synced,
+  updated, enabled, or disabled. Winner semantics follow deploy order.
+
+- **`nexus-dl logs`.** Read recent errors from game logs (curated
+  patterns per game). Shell: `/logs`.
+
+- **`nexus-dl troubleshoot`.** Guided binary search over a loadout when
+  the game misbehaves. Shell: `/troubleshoot`.
+
+- **Launch configs and manual groups.** Profiles can carry Steam/SKSE/
+  custom launch configs (`profiles launch-add`, `launch`). Standalone
+  mods can be grouped for deploy (`manual-groups`).
+
+- **Witcher 3 script merge.** Mods that ship the same
+  `content/scripts/...` are 3-way merged into `Mods/mod0000_nexusdl_merged`
+  at deploy (adapted from `apocalyptech/w3scriptmerge`). Clean merges only;
+  a conflict is left unmerged and named. Output encoding matches vanilla
+  (UTF-8 or UTF-16). Classic-era mods against a Remastered install often
+  refuse to merge because the vanilla text drifted; those are reported,
+  not forced.
+
+- **W3 enable-state and reject-memory.** Deploy writes `mods.settings`
+  and leaves mods off that the game itself disabled. `deploy
+  --force-enable <mod>` retries. No hardcoded bad-mod list.
+
+- **ASI loader Wine override.** If a system-named DLL and `.asi` are
+  deployed together, deploy sets `native,builtin` in the game's Proton
+  prefix registry and says so. Failure is a warning with a Steam launch
+  option fallback.
+
+- **PyPI install and upgrade.** `uv tool install nexus-collection-dl` /
+  `uv tool upgrade nexus-collection-dl` (or `pip`). GitHub releases
+  publish via Trusted Publishing. Git install stays for beta/dev.
+
+- **Plugins.txt lock (Skyrim 1.6.1130+).** After writing starred plugin
+  entries, deploy locks the file read-only so the game cannot uncheck
+  every plugin on launch. EngineFixes.toml gets
+  `EnableAchievementsWithMods = false` when that SKSE mod is present.
+  Same class of workaround Vortex and MO2 users apply.
+
+- **Plain-language `nexus-dl health`.** Default output is a short
+  verdict plus numbered problems with "what this means" and the exact
+  command to run. `--verbose` keeps the technical report. Shell `/status`
+  stays technical.
+
+### Changed
+
+- **Install docs use the package path.** README upgrade/downgrade is
+  `uv tool` / `pip`, not `git ... --force`.
+
+- **Health reports plugin enablement.** A plugin on disk that is listed
+  without `*` in Plugins.txt will not load; that is now a named warning
+  instead of a silent vanilla house.
+
+- **W3 health no longer claims blob-token prediction.** The
+  `precompiled.rsblob` token does not predict load failure. Script
+  collision lines distinguish merged vs not merged.
+
+### Fixed
+
+- **Never overwrite vanilla `content0`.** Classic Community Patch-style
+  mods ship `content/content0/scripts/...`; deploying those corrupted the
+  game. Those paths are refused and warned.
+
+- **Stale merged scripts across collection switches.** A leftover
+  `mod0000_nexusdl_merged` is cleared on every deploy merge write, and
+  merged files are tracked so undeploy removes them.
+
+- **`profiles use` only undeploys the same game.** Switching Skyrim
+  profiles no longer tears at a deployed Witcher 3 playthrough.
+
+- **Collection `loadOrder` may be strings or dicts.** Accept both.
+
+- **mods.settings under `compatdata/<id>` and `.../pfx`.** Absolute
+  deploy dests derive the correct enable keys.
+
+- **Broken upgrade prompt for PyPI installs.** The interactive updater
+  no longer tells a wheel install to `git pull`. Package installs get
+  `uv tool upgrade` / `pip install -U`.
+
+- **Installer config and path validation.** Setup rejects bad
+  `--collections-root`; state types and `xml_file` paths are checked
+  before use.
+
+
 ## [0.6.1] - 2026-12-04
 
 Patch release. Bug reporting, profile polish, and a missing-browser fix.
