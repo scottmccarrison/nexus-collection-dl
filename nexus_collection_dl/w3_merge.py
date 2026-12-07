@@ -103,12 +103,20 @@ def _diff3_merge(base: str, mine: str, theirs: str, workdir: Path, label: str) -
     p_mine = _put("mine", mine)
     p_base = _put("base", base)
     p_theirs = _put("theirs", theirs)
-    proc = subprocess.run(
-        ["diff3", "-m", str(p_mine), str(p_base), str(p_theirs)],
-        capture_output=True,
-        check=False,
-        encoding="utf-8",
-    )
+    try:
+        proc = subprocess.run(
+            ["diff3", "-m", str(p_mine), str(p_base), str(p_theirs)],
+            capture_output=True,
+            check=False,
+            encoding="utf-8",
+        )
+    except FileNotFoundError:
+        return (
+            "diff3 is not installed; install GNU diff3 to merge W3 script collisions",
+            True,
+        )
+    except OSError as e:
+        return (exception_reason(e), True)
     # diff3 exits 0 on clean merge, 1 on conflicts, >1 on trouble.
     out = proc.stdout if proc.stdout is not None else ""
     if proc.returncode > 1:

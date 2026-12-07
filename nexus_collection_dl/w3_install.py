@@ -96,14 +96,42 @@ def read_mods_settings(path: Path) -> dict[str, bool]:
 
 
 def write_mods_settings(path: Path, settings: dict[str, bool]) -> None:
-    """Write mods.settings with CRLF endings, the format the game uses."""
+    """Write mods.settings with CRLF endings, the format the game uses.
+
+    Atomic replace so a crash cannot leave a half-written file. Section
+    keys are validated: a folder name with a newline or ``]`` would forge
+    extra sections in the game's settings file.
+    """
+    import os
+    import re
+    import tempfile
+
+    safe = re.compile(r"^[a-z0-9_.\-]+$")
     lines: list[str] = []
     for key, enabled in settings.items():
-        lines.append(f"[{key}]")
+        k = key.strip().lower()
+        if not safe.match(k):
+            continue
+        lines.append(f"[{k}]")
         lines.append(f"Enabled={'true' if enabled else 'false'}")
         lines.append("")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes("\r\n".join(lines).encode("utf-8"))
+    data = "\r\n".join(lines).encode("utf-8")
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".mods.settings.")
+    try:
+        os.write(fd, data)
+        os.close(fd)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def mod_settings_key(dest_or_folder: str) -> str | None:
@@ -521,7 +549,8 @@ def detect_asi_loader(dest_paths: Iterable[str]) -> str | None:
     """Return the proxy DLL name if an ASI loader is in the loadout.
 
     Signature: a system-library-named DLL (winmm/version/dinput8) sitting
-    next to at least one ``*.asi`` plugin (under ``bin/`` or similar).
+    in the same directory as at least one ``*.asi`` plugin. A proxy
+    elsewhere in ``bin/`` without a sibling plugin is not enough.
     """
     dests = [d.replace("\\", "/") for d in dest_paths]
     asi_dirs: set[str] = set()
@@ -534,16 +563,8 @@ def detect_asi_loader(dest_paths: Iterable[str]) -> str | None:
         name = d.rsplit("/", 1)[-1].lower()
         if name in _ASI_PROXY_DLLS:
             parent = d.rsplit("/", 1)[0] if "/" in d else ""
-            if parent in asi_dirs or not parent:
-                return name
-            # proxy in bin/x64_dx12 and asi in same folder
             if parent in asi_dirs:
                 return name
-    # Also accept proxy and asi anywhere under the same bin tree
-    for d in dests:
-        name = d.rsplit("/", 1)[-1].lower()
-        if name in _ASI_PROXY_DLLS and "/bin/" in d:
-            return name
     return None
 
 
@@ -554,12 +575,13 @@ def ensure_asi_override(
 ) -> tuple[bool, str | None]:
     """Set Wine DllOverrides so the ASI proxy loads instead of builtin.
 
-    Writes ``<dll> = native,builtin`` into
-    ``HKCU\\Software\\Wine\\DllOverrides`` via ``wine reg add`` on the
-    prefix. Proton's ``user_settings.py`` cannot do this: Proton puts
-    WINEDLLOVERRIDES in the environment first and only sets missing keys.
+    Writes ``<dll> = native,builtin`` into the prefix registry via
+    ``wine reg add``, then reads it back. Proton's ``user_settings.py``
+    cannot do this: Proton puts WINEDLLOVERRIDES in the environment first
+    and only sets missing keys.
 
-    Returns (changed, error).
+    Returns (changed, error). ``changed`` is True only when the override
+    was missing or wrong and is now set. A failure never claims success.
     """
     if prefix is None:
         prefix = find_proton_prefix(game_domain)
@@ -575,8 +597,10 @@ def ensure_asi_override(
             continue
         env = os.environ.copy()
         env["WINEPREFIX"] = str(pfx)
-        # Match a wineserver that may already be running with fsync.
         env.setdefault("WINEFSYNC", "1")
+        already, _qerr = _query_dll_override(wine64, dll_name, env)
+        if already:
+            return False, None
         try:
             proc = subprocess.run(
                 [
@@ -602,8 +626,41 @@ def ensure_asi_override(
             reason = (proc.stderr or proc.stdout or "").strip().splitlines()
             detail = reason[0][:80] if reason else f"exit {proc.returncode}"
             return False, detail
+        ok, verify_err = _query_dll_override(wine64, dll_name, env)
+        if not ok:
+            return False, verify_err or "override not present after write"
         return True, None
     return False, "no drive_c under prefix"
+
+
+def _query_dll_override(
+    wine64: Path, dll_name: str, env: dict[str, str]
+) -> tuple[bool, str | None]:
+    """Read the DllOverrides value back. Returns (set, error)."""
+    try:
+        proc = subprocess.run(
+            [
+                str(wine64),
+                "reg",
+                "query",
+                r"HKCU\Software\Wine\DllOverrides",
+                "/v",
+                dll_name,
+            ],
+            capture_output=True,
+            encoding="utf-8",
+            env=env,
+            check=False,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, exception_reason(e)
+    out = (proc.stdout or "") + (proc.stderr or "")
+    if proc.returncode != 0:
+        return False, None
+    if "native,builtin" in out:
+        return True, None
+    return False, f"unexpected override value for {dll_name}"
 
 
 def _find_wine64(prefix: Path) -> Path | None:
