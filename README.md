@@ -178,10 +178,10 @@ If you installed from git, `uv tool upgrade` stays on that git source. Switch to
 uv tool install nexus-collection-dl --force
 ```
 
-**Downgrade** (replace `0.6.1` with the version you want):
+**Downgrade** (replace `0.7.0` with the version you want):
 
 ```bash
-uv tool install nexus-collection-dl==0.6.1
+uv tool install nexus-collection-dl==0.7.0
 ```
 
 Config, handler mappings, and collection state survive both. Features from a newer version are unavailable in an older one.
